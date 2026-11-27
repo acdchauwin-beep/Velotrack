@@ -1,0 +1,2381 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="theme-color" content="#fc5200" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="VeloTrack" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <title>VeloTrack — Cyclisme Route, Vent & Exploration</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <!-- JSZip pour lecture directe des exports Strava Segments.zip et KMZ -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin=""></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 10;
+      background: #e2e8f0;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .wind-marker-icon {
+      background: transparent !important;
+      border: none !important;
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      70% { transform: scale(1.4); opacity: 0; }
+      100% { transform: scale(1.4); opacity: 0; }
+    }
+    .gps-pulse {
+      animation: pulseRing 2s infinite;
+    }
+  </style>
+</head>
+<body class="relative h-full w-full overflow-hidden select-none">
+
+  <!-- CARTE LEAFLET PLEIN ÉCRAN -->
+  <div id="map"></div>
+
+  <!-- BARRE SUPÉRIEURE FLOTTANTE -->
+  <header class="fixed top-3 left-3 right-3 z-50 flex flex-col gap-2 pointer-events-none">
+    <div class="flex items-center justify-between gap-2 pointer-events-auto">
+      <!-- Logo & Titre -->
+      <div class="flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-2xl px-3 py-2">
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-[#fc5200] to-orange-600 flex items-center justify-center text-white shadow-sm">
+          <i data-lucide="bike" class="w-4 h-4"></i>
+        </div>
+        <div class="leading-tight">
+          <div class="flex items-center gap-1.5">
+            <span class="font-extrabold text-sm tracking-tight text-slate-900">VeloTrack</span>
+          </div>
+          <p id="header-subtitle" class="text-[11px] text-slate-500 font-medium">Touchez la carte pour placer votre départ</p>
+        </div>
+      </div>
+
+      <!-- Widget Vent & Météo + Menu -->
+      <div class="flex items-center gap-1.5">
+        <button id="wind-pill" onclick="refreshWindFromCurrentCenter()" title="Actualiser vent et risque de pluie"
+          class="flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-2xl px-3 py-2 text-left hover:bg-slate-50 transition">
+          <div id="wind-arrow-badge" class="w-7 h-7 rounded-full bg-sky-100 text-sky-700 flex items-center justify-center transition-transform duration-300">
+            <i data-lucide="navigation" class="w-3.5 h-3.5"></i>
+          </div>
+          <div class="leading-tight">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-extrabold text-slate-900" id="wind-speed-label">-- km/h</span>
+              <span id="rain-pill-badge" class="text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600">💧 --%</span>
+            </div>
+            <div class="text-[10px] font-semibold text-slate-500" id="wind-dir-label">Vent --</div>
+          </div>
+        </button>
+
+        <button onclick="toggleMoreMenu()" aria-label="Menu options"
+          class="w-10 h-10 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-2xl flex items-center justify-center text-slate-700 hover:bg-slate-50 transition">
+          <i data-lucide="more-horizontal" class="w-5 h-5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- BARRE D'OUTILS RAPIDES (SCROLL HORIZONTAL) -->
+    <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pointer-events-auto pb-0.5">
+      <!-- Générer boucle auto -->
+      <button onclick="openLoopGeneratorModal()"
+        class="shrink-0 flex items-center gap-1.5 bg-slate-900 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-md hover:bg-slate-800 transition">
+        <i data-lucide="compass" class="w-3.5 h-3.5 text-orange-400"></i>
+        <span>Boucle Auto</span>
+      </button>
+
+      <!-- Mes itinéraires enregistrés -->
+      <button type="button" onclick="event.stopPropagation(); openSavedRoutesModal();"
+        class="relative z-40 shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-800 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
+        <i data-lucide="bookmark" class="w-3.5 h-3.5 text-[#fc5200]"></i>
+        <span id="saved-routes-badge">Mes itinéraires (0)</span>
+      </button>
+
+      <!-- Tracer à la main -->
+      <button id="btn-manual-builder" onclick="toggleRouteBuilder()"
+        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-800 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
+        <i data-lucide="pen-tool" class="w-3.5 h-3.5 text-emerald-600"></i>
+        <span>Tracer</span>
+      </button>
+
+      <!-- Toggle visibilité traces déjà roulées -->
+      <button id="btn-ridden-visibility" onclick="cycleRiddenVisibility()"
+        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
+        <i data-lucide="eye" class="w-3.5 h-3.5 text-violet-600"></i>
+        <span id="ridden-vis-label">Traces : Fin</span>
+      </button>
+
+      <!-- Toggle visibilité Segments Strava -->
+      <button id="btn-segments-visibility" type="button" onclick="toggleStravaSegmentsLayer()"
+        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
+        <i data-lucide="flag" class="w-3.5 h-3.5 text-[#fc5200]"></i>
+        <span id="segments-vis-label">Segments (0)</span>
+      </button>
+
+      <!-- Position GPS -->
+      <button id="btn-gps-locate" type="button" onclick="event.stopPropagation(); centerOnUserGps();"
+        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
+        <i data-lucide="crosshair" class="w-3.5 h-3.5 text-sky-600"></i>
+        <span id="gps-btn-label">GPS</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MENU DÉROULANT OPTIONS (•••) -->
+  <div id="more-menu" class="hidden fixed top-16 right-3 z-50 w-72 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-2xl p-2 flex flex-col gap-1">
+    <input id="universal-file-input" type="file" accept=".kml,.kmz,.zip,.geojson,.json,.gpx,.fit,.csv,*/*" multiple class="hidden" onchange="handleUniversalFileUpload(event)" />
+    <button type="button" onclick="triggerUniversalFileImport()"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="upload" class="w-4 h-4 text-orange-600 shrink-0"></i>
+      <span>Importer Statshunters / traces (ZIP, GPX, KML…)</span>
+    </button>
+    <button type="button" onclick="triggerUniversalFileImport(true)"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="flag" class="w-4 h-4 text-[#fc5200] shrink-0"></i>
+      <span>Importer des segments (FIT, GPX, KML, ZIP)</span>
+    </button>
+
+    <button id="btn-tiles-visibility" onclick="toggleTilesLayer(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left">
+      <i data-lucide="layers" class="w-4 h-4 text-pink-600"></i>
+      <span id="tiles-count-badge">Tuiles Statshunters : Affichées (0)</span>
+    </button>
+
+    <button onclick="clearStravaSegments(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 text-left">
+      <i data-lucide="flag-off" class="w-4 h-4 text-orange-500"></i>
+      <span>Effacer les segments Strava</span>
+    </button>
+
+    <button onclick="clearCustomLoopOriginPoint(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 text-left">
+      <i data-lucide="map-pin-off" class="w-4 h-4 text-rose-500"></i>
+      <span>Retirer le point rouge de départ</span>
+    </button>
+
+    <button onclick="clearRiddenActivities(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 text-left">
+      <i data-lucide="eraser" class="w-4 h-4 text-violet-600"></i>
+      <span>Effacer les traces déjà roulées</span>
+    </button>
+
+    <button onclick="clearStatshuntersTiles(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 text-left">
+      <i data-lucide="trash-2" class="w-4 h-4 text-slate-500"></i>
+      <span>Effacer les tuiles Statshunters</span>
+    </button>
+
+    <div class="border-t border-slate-100 my-1"></div>
+    <button onclick="switchBaseLayer()"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-700 text-left">
+      <i data-lucide="map" class="w-4 h-4 text-emerald-600"></i>
+      <span id="basemap-label">Fond de carte : OSM France (actif)</span>
+    </button>
+  </div>
+
+  <!-- BARRE DU TRACEUR MANUEL (FLOTTANTE EN BAS LORSQUE ACTIF) -->
+  <div id="builder-toolbar" class="hidden fixed bottom-4 left-3 right-3 md:left-1/2 md:-translate-x-1/2 md:w-[540px] z-30 bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 p-3 flex flex-col gap-2.5">
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span class="text-xs font-extrabold uppercase tracking-wider">Traceur Manuel</span>
+        <span id="builder-stats-pill" class="text-xs font-bold bg-slate-800 text-emerald-300 px-2 py-0.5 rounded-lg">0.0 km</span>
+      </div>
+      <button onclick="toggleRouteBuilder(false)" class="text-xs text-slate-400 hover:text-white font-bold px-2 py-1">Fermer</button>
+    </div>
+    <p class="text-[11px] text-slate-300">Touchez la carte pour ajouter des points (routage vélo automatique). Vert = nouvelle route, Jaune = déjà roulée.</p>
+    <div class="flex items-center gap-2">
+      <button onclick="undoRoutePoint()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5">
+        <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> Annuler pt
+      </button>
+      <button onclick="cleanBuilderOutAndBacks()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5" title="Supprimer les allers-retours">
+        <i data-lucide="scissors" class="w-3.5 h-3.5 text-amber-400"></i> Sans A/R
+      </button>
+      <button onclick="closeLoopRoute()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5">
+        <i data-lucide="repeat" class="w-3.5 h-3.5 text-orange-400"></i> Boucler
+      </button>
+      <button onclick="finishManualRoute()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold py-2 rounded-xl flex items-center justify-center gap-1.5">
+        <i data-lucide="check" class="w-3.5 h-3.5"></i> Terminer
+      </button>
+    </div>
+  </div>
+
+  <!-- MODALE GÉNÉRATEUR DE BOUCLE AUTOMATIQUE -->
+  <div id="loop-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm items-end md:items-center justify-center p-3 pb-16 md:p-4">
+    <div class="bg-white w-full md:max-w-lg rounded-3xl shadow-2xl border border-slate-200 max-h-[82dvh] flex flex-col overflow-hidden">
+      <!-- En-tête -->
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <i data-lucide="compass" class="w-5 h-5 text-[#fc5200]"></i>
+            Générateur de boucle vélo
+          </h2>
+          <p id="loop-origin-subtitle" class="text-xs text-slate-500 font-medium mt-0.5">
+            Départ : Position GPS (touchez la carte pour placer un point rouge)
+          </p>
+        </div>
+        <button onclick="closeLoopGeneratorModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- Corps défilant -->
+      <div class="p-5 overflow-y-auto custom-scrollbar space-y-5">
+        <!-- 1. Orientation souhaitée -->
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <label class="text-xs font-extrabold uppercase tracking-wider text-slate-500">1. Orientation souhaitée</label>
+            <button onclick="setHeadwindDirection()" class="text-[11px] font-bold text-sky-600 hover:text-sky-700 flex items-center gap-1">
+              <i data-lucide="wind" class="w-3.5 h-3.5"></i> Face au vent à l'aller
+            </button>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5">
+            <button type="button" data-dir="N" onclick="selectLoopDirection('N')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Nord</button>
+            <button type="button" data-dir="NE" onclick="selectLoopDirection('NE')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Nord-Est</button>
+            <button type="button" data-dir="E" onclick="selectLoopDirection('E')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Est</button>
+            <button type="button" data-dir="SE" onclick="selectLoopDirection('SE')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Sud-Est</button>
+            <button type="button" data-dir="S" onclick="selectLoopDirection('S')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Sud</button>
+            <button type="button" data-dir="SW" onclick="selectLoopDirection('SW')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Sud-Ouest</button>
+            <button type="button" data-dir="W" onclick="selectLoopDirection('W')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Ouest</button>
+            <button type="button" data-dir="NW" onclick="selectLoopDirection('NW')" class="dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">Nord-Ouest</button>
+          </div>
+        </div>
+
+        <!-- 2. Distance cible -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="loop-distance-slider" class="text-xs font-extrabold uppercase tracking-wider text-slate-500">2. Distance cible</label>
+            <span id="loop-distance-display" class="text-sm font-black text-[#fc5200]">30 km</span>
+          </div>
+          <input id="loop-distance-slider" type="range" min="10" max="150" step="5" value="30"
+            oninput="updateLoopDistance(this.value)"
+            class="w-full accent-[#fc5200] cursor-pointer" />
+          <div class="grid grid-cols-6 gap-1.5 mt-2">
+            <button type="button" onclick="updateLoopDistance(15)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">15 km</button>
+            <button type="button" onclick="updateLoopDistance(30)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">30 km</button>
+            <button type="button" onclick="updateLoopDistance(45)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">45 km</button>
+            <button type="button" onclick="updateLoopDistance(60)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">60 km</button>
+            <button type="button" onclick="updateLoopDistance(80)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">80 km</button>
+            <button type="button" onclick="updateLoopDistance(100)" class="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">100 km</button>
+          </div>
+        </div>
+
+        <!-- 3. Profil routage vélo Valhalla -->
+        <div>
+          <label class="block text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">3. Profil routage vélo Valhalla</label>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" id="mode-quiet" onclick="selectLoopRoutingMode('quiet')"
+              class="py-2.5 px-3 rounded-xl border-2 border-[#fc5200] bg-orange-50 text-xs font-extrabold text-slate-900 flex items-center justify-center gap-1.5">
+              <i data-lucide="leaf" class="w-4 h-4 text-emerald-600"></i> Routes tranquilles
+            </button>
+            <button type="button" id="mode-balanced" onclick="selectLoopRoutingMode('balanced')"
+              class="py-2.5 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5">
+              <i data-lucide="zap" class="w-4 h-4 text-amber-500"></i> Équilibré
+            </button>
+          </div>
+          <!-- Détails techniques du moteur réseau Valhalla -->
+          <div class="mt-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 space-y-1">
+            <div class="font-extrabold text-slate-800 flex items-center gap-1.5">
+              <i data-lucide="route" class="w-3.5 h-3.5 text-[#fc5200] shrink-0"></i>
+              <span>Moteur principal : Valhalla (OpenStreetMap FR-DE, profil vélo de route)</span>
+            </div>
+            <ul class="pl-4 list-disc space-y-0.5 text-slate-600">
+              <li>Évite les routes passantes en privilégiant pistes cyclables et petites routes.</li>
+              <li>Évite les revêtements dégradés (chemins et gravier) pour rester sur de l'asphalte.</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- 4. Priorisation exploration & tuiles Statshunters -->
+        <label class="flex items-center justify-between p-3 rounded-2xl bg-fuchsia-50/70 border border-fuchsia-200/80 cursor-pointer">
+          <div class="pr-3">
+            <div class="text-xs font-extrabold text-slate-900">Prioriser les nouvelles tuiles Statshunters</div>
+            <div class="text-[11px] text-slate-600">Classe en premier les variantes maximisant les tuiles et routes inédites.</div>
+          </div>
+          <input type="checkbox" checked onchange="state.loopPrioritizeUnridden = this.checked" class="w-5 h-5 accent-[#fc5200] rounded" />
+        </label>
+      </div>
+
+      <!-- Pied de modale : bouton de lancement -->
+      <div class="p-4 border-t border-slate-100 bg-slate-50/80">
+        <button id="btn-generate-loop" onclick="generateSmartLoops()"
+          class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#fc5200] to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
+          <i data-lucide="sparkles" class="w-4 h-4"></i>
+          <span>Générer 3 boucles optimisées</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FICHE RÉSUMÉ D'ITINÉRAIRE (COMPLÈTE, DÉPLAÇABLE LIBREMENT & SWIPE GAUCHE / DROITE / BAS) -->
+  <div id="route-card"
+    class="hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-30 w-[calc(100vw-20px)] max-w-xl md:w-[460px] max-h-[54dvh] bg-white/95 backdrop-blur-md border border-slate-200 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+    <!-- Poignée supérieure : glisser pour déplacer librement la fiche + numéro de fiche + croix fermeture manuelle -->
+    <div id="route-card-drag-handle" class="pt-2 pb-1.5 px-4 flex items-center justify-between border-b border-slate-100 cursor-move touch-none shrink-0 bg-slate-50/90">
+      <span class="text-[10px] font-bold text-slate-500 flex items-center gap-1">
+        <i data-lucide="move" class="w-3 h-3"></i> Déplacer
+      </span>
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-1 rounded-full bg-slate-300"></div>
+        <span id="route-card-counter" class="text-[11px] font-extrabold text-slate-700">1 / 1</span>
+        <div id="route-card-dots" class="flex items-center gap-1"></div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="resetRouteCardPosition()" title="Recentrer en bas" class="text-[10px] font-bold text-slate-600 hover:text-slate-900 px-1.5 py-0.5 rounded bg-slate-200/70">
+          Bas
+        </button>
+        <button type="button" onclick="closeRouteCard()" title="Fermer la fiche" aria-label="Fermer la fiche"
+          class="w-6 h-6 rounded-full bg-slate-200/80 hover:bg-rose-100 hover:text-rose-600 flex items-center justify-center text-slate-600 transition">
+          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Corps défilant de la fiche résumé -->
+    <div id="route-card-body" class="p-3.5 overflow-y-auto custom-scrollbar space-y-2.5 flex-1 min-h-0">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <h3 id="route-card-title" class="text-sm font-extrabold text-slate-900 truncate">Boucle vélo</h3>
+          <p id="route-card-desc" class="text-[11px] font-semibold text-slate-500 mt-0.5">-- km • --% d'itinéraires nouveaux</p>
+        </div>
+      </div>
+
+      <!-- 5 Métriques principales : Distance, Dénivelé D+, % Routes nouvelles, Segments, Tuiles -->
+      <div class="grid grid-cols-5 gap-1">
+        <div class="bg-slate-50 border border-slate-200/80 rounded-xl py-2 px-1 text-center min-w-0">
+          <div class="text-[8px] font-bold uppercase text-slate-400">Distance</div>
+          <div id="route-stat-dist" class="text-[11px] font-black text-slate-900 mt-0.5">-- km</div>
+        </div>
+        <div class="bg-amber-50/90 border border-amber-200 rounded-xl py-2 px-1 text-center min-w-0">
+          <div class="text-[8px] font-bold uppercase text-amber-700">Dénivelé</div>
+          <div id="route-stat-elev" class="text-[11px] font-black text-amber-700 mt-0.5">-- m</div>
+        </div>
+        <div class="bg-emerald-50/90 border border-emerald-200 rounded-xl py-2 px-1 text-center min-w-0">
+          <div class="text-[8px] font-bold uppercase text-emerald-700">Nouveau</div>
+          <div id="route-stat-new-pct" class="text-[11px] font-black text-emerald-700 mt-0.5">-- %</div>
+        </div>
+        <div class="bg-orange-50/90 border border-orange-200 rounded-xl py-2 px-1 text-center min-w-0">
+          <div class="text-[8px] font-bold uppercase text-orange-700">Segments</div>
+          <div id="route-stat-segments" class="text-[11px] font-black text-[#fc5200] mt-0.5">0</div>
+        </div>
+        <div class="bg-fuchsia-50/90 border border-fuchsia-200 rounded-xl py-2 px-1 text-center min-w-0">
+          <div class="text-[8px] font-bold uppercase text-fuchsia-700">Tuiles</div>
+          <div id="route-stat-tiles" class="text-[11px] font-black text-fuchsia-700 mt-0.5">+0</div>
+        </div>
+      </div>
+
+      <!-- Bloc Segments Strava identifiés sur le parcours -->
+      <div id="route-segments-box" class="hidden p-2.5 rounded-2xl bg-orange-50/70 border border-orange-200/90 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-extrabold text-orange-950 flex items-center gap-1.5">
+            <i data-lucide="flag" class="w-3.5 h-3.5 text-[#fc5200] shrink-0"></i>
+            <span>Segments Strava sur le parcours</span>
+          </span>
+          <span id="route-segments-badge" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white text-[#fc5200] border border-orange-200">0 segment</span>
+        </div>
+        <div id="route-segments-list" class="space-y-1 text-[11px] text-orange-950"></div>
+      </div>
+
+      <!-- Bloc Montées > 4 % -->
+      <div id="route-climbs-box" class="p-2.5 rounded-2xl bg-amber-50/70 border border-amber-200/90 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-extrabold text-amber-950 flex items-center gap-1.5">
+            <i data-lucide="trending-up" class="w-3.5 h-3.5 text-amber-600 shrink-0"></i>
+            <span>Montées &gt; 4 %</span>
+          </span>
+          <span id="route-climbs-badge" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white text-amber-800 border border-amber-200">Calcul...</span>
+        </div>
+        <div id="route-climbs-list" class="space-y-1 text-[11px] text-amber-900">
+          <p class="text-[11px] text-amber-800/80">Analyse du profil altimétrique en cours...</p>
+        </div>
+      </div>
+
+      <!-- Bloc Analyse Vent Favorable / Latéral / Défavorable -->
+      <div class="p-2.5 rounded-2xl bg-sky-50/80 border border-sky-200/90 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-sky-950 flex items-center gap-1.5 min-w-0">
+            <i data-lucide="wind" class="w-3.5 h-3.5 text-sky-600 shrink-0"></i>
+            <span class="truncate" id="route-wind-summary">Analyse du vent</span>
+          </span>
+          <span id="route-wind-speed-badge" class="shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white text-sky-800 border border-sky-200">-- km/h</span>
+        </div>
+
+        <!-- Barre visuelle proportionnelle du vent -->
+        <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden flex">
+          <div id="wind-bar-favorable" style="width: 34%" class="bg-emerald-500 h-full transition-all"></div>
+          <div id="wind-bar-cross" style="width: 33%" class="bg-sky-500 h-full transition-all"></div>
+          <div id="wind-bar-headwind" style="width: 33%" class="bg-rose-500 h-full transition-all"></div>
+        </div>
+
+        <!-- Pourcentages détaillés du vent -->
+        <div class="grid grid-cols-3 gap-1 text-[10px] font-extrabold">
+          <div class="flex items-center gap-1 text-emerald-700 bg-white/80 rounded-lg px-2 py-1 border border-emerald-200/70">
+            <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+            <span id="route-wind-fav-pct">Favorable : --%</span>
+          </div>
+          <div class="flex items-center justify-center gap-1 text-sky-700 bg-white/80 rounded-lg px-2 py-1 border border-sky-200/70">
+            <span class="w-2 h-2 rounded-full bg-sky-500 shrink-0"></span>
+            <span id="route-wind-cross-pct">Latéral : --%</span>
+          </div>
+          <div class="flex items-center justify-end gap-1 text-rose-700 bg-white/80 rounded-lg px-2 py-1 border border-rose-200/70">
+            <span class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>
+            <span id="route-wind-head-pct">Défav. : --%</span>
+          </div>
+        </div>
+
+        <p id="route-wind-detail" class="text-[11px] text-sky-900/90 font-medium leading-snug">
+          Analyse de l'exposition au vent tout au long de la boucle.
+        </p>
+      </div>
+
+      <!-- Bloc Risque de pluie sur le parcours -->
+      <div id="route-rain-box" class="px-3 py-2 rounded-2xl bg-indigo-50/80 border border-indigo-200/90 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <i data-lucide="cloud-rain" class="w-4 h-4 text-indigo-600 shrink-0"></i>
+          <div class="min-w-0">
+            <div id="route-rain-title" class="text-[11px] font-extrabold text-indigo-950 truncate">Risque de pluie : --%</div>
+            <div id="route-rain-detail" class="text-[10px] font-medium text-indigo-800/90 truncate">Prévision sur les 3 prochaines heures</div>
+          </div>
+        </div>
+        <span id="route-rain-badge" class="shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200">Sec</span>
+      </div>
+
+      <!-- Légende tracé bicolore -->
+      <div class="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] font-bold">
+        <span class="flex items-center gap-1.5 text-emerald-700">
+          <span class="w-3 h-1.5 rounded-full bg-emerald-500"></span>
+          <span>Nouvelle (<span id="route-legend-new-km">-- km</span> / <span id="route-legend-new-pct">--%</span>)</span>
+        </span>
+        <span class="flex items-center gap-1.5 text-amber-600">
+          <span class="w-3 h-1.5 rounded-full bg-amber-400"></span>
+          <span>Roulée (<span id="route-legend-old-pct">--%</span>)</span>
+        </span>
+      </div>
+
+      <!-- Actions : Sauvegarder, Inverser, Export GPX, Sans A/R, Supprimer -->
+      <div class="flex items-center gap-1.5">
+        <button onclick="saveActiveRouteToLibrary()"
+          class="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm transition" title="Enregistrer dans Mes itinéraires">
+          <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
+          <span>Sauver</span>
+        </button>
+        <button onclick="reverseActiveRoute()"
+          class="py-2 px-2.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-extrabold flex items-center justify-center gap-1 transition" title="Inverser le sens de l'itinéraire">
+          <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i>
+          <span>Inverser</span>
+        </button>
+        <button onclick="exportActiveRouteGpx()"
+          class="flex-1 py-2 px-2.5 rounded-xl bg-[#fc5200] hover:bg-orange-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i> GPX
+        </button>
+        <button onclick="cleanActiveRouteOutAndBacks()"
+          class="py-2 px-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-extrabold flex items-center gap-1 transition" title="Nettoyer les tronçons en aller-retour">
+          <i data-lucide="scissors" class="w-3.5 h-3.5"></i>
+          <span>Sans A/R</span>
+        </button>
+        <button onclick="deleteActiveRoute()"
+          class="py-2 px-2 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-bold transition" title="Supprimer cet itinéraire">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE MES ITINÉRAIRES ENREGISTRÉS -->
+  <div id="saved-routes-modal" class="hidden fixed top-24 bottom-3 left-3 z-30 w-[44vw] min-w-[240px] max-w-[300px] pointer-events-none flex items-stretch justify-start">
+    <div onclick="event.stopPropagation()" class="pointer-events-auto bg-white/95 backdrop-blur-md w-full h-full rounded-3xl shadow-2xl border border-slate-200 min-h-0 flex flex-col overflow-hidden">
+      <div class="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
+        <div>
+          <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+            <i data-lucide="bookmark" class="w-4 h-4 text-[#fc5200]"></i>
+            Mes itinéraires enregistrés
+          </h2>
+          <p class="text-[11px] text-slate-500 font-medium mt-0.5">Touchez un parcours pour l'afficher avec le vent actuel</p>
+        </div>
+        <button type="button" onclick="event.stopPropagation(); closeSavedRoutesModal();" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div id="saved-routes-list" class="p-3.5 overflow-y-auto custom-scrollbar space-y-2.5 flex-1 min-h-0">
+        <!-- Injecté dynamiquement -->
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST DE NOTIFICATION -->
+  <div id="toast" class="hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-xl border border-slate-700 pointer-events-none transition-opacity duration-200">
+    Notification
+  </div>
+
+  <script>
+    // =========================================================================
+    // PWA : enregistrement du service worker (fonctionne uniquement en HTTPS)
+    // =========================================================================
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(err => console.warn('[PWA] service worker non enregistré', err));
+      });
+    }
+
+    // =========================================================================
+    // ÉTAT GLOBAL DE L'APPLICATION
+    // =========================================================================
+    const CAMBRAI_COORDS = [50.1767, 3.2356];
+
+    const state = {
+      userGpsCoords: null,
+      loopCustomOriginCoords: null,
+      loopDirection: 'N',
+      loopDirectionDeg: 0,
+      loopDistanceKm: 30,
+      loopRoutingMode: 'quiet',
+      loopPrioritizeUnridden: true,
+      loopGeneratedCandidates: [],
+      loopCurrentVariantIdx: 0,
+      routes: [],
+      savedRoutes: [],
+      activeRouteIndex: -1,
+      riddenActivities: [],
+      riddenGridIndex: new Set(),
+      riddenVisibilityMode: 'thin',
+      stravaSegments: [],
+      showStravaSegments: true,
+      statshuntersTiles: [],
+      statshuntersTileKeys: new Set(),
+      showTiles: true,
+      isDrawingRoute: false,
+      builderWaypoints: [],
+      builderCoords: [],
+      basemapMode: 'osmfr',
+      routeCardCustomPos: null,
+      importAsSegments: false
+    };
+
+    let map = null;
+    let baseTileLayer = null;
+    let routeLayerGroup = null;
+    let riddenLayerGroup = null;
+    let segmentsLayerGroup = null;
+    let tilesLayerGroup = null;
+    let builderLayerGroup = null;
+    let customOriginMarker = null;
+    let userLocationMarker = null;
+    let currentWeather = { windSpeedKmh: 12, windFromDeg: 225, windDirLabel: 'SO', rainProbMax: 0, rainMmNow: 0 };
+
+    // =========================================================================
+    // UTILITAIRES GÉOGRAPHIQUES & INTERFACE
+    // =========================================================================
+    function showToast(msg, duration = 3200) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.add('hidden'), duration);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    // Garde uniquement les points valides [lat, lon] (arrondis à ~1 m) : un seul NaN fait planter Leaflet
+    function sanitizeCoords(coords) {
+      const out = [];
+      for (const c of (coords || [])) {
+        const lat = Number(c && c[0]);
+        const lon = Number(c && c[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        if (Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+        if (lat === 0 && lon === 0) continue;
+        out.push([Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5]);
+      }
+      return out;
+    }
+
+    function safeSetItem(key, value, label) {
+      try {
+        localStorage.setItem(key, value);
+        return true;
+      } catch (e) {
+        showToast(`Stockage du navigateur plein ou bloqué : ${label} ne seront pas conservés au rechargement`, 5000);
+        return false;
+      }
+    }
+
+    function haversineKm(c1, c2) {
+      const R = 6371;
+      const toRad = d => (d * Math.PI) / 180;
+      const dLat = toRad(c2[0] - c1[0]);
+      const dLon = toRad(c2[1] - c1[1]);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function computePathDistanceKm(coords) {
+      let d = 0;
+      for (let i = 1; i < coords.length; i++) d += haversineKm(coords[i - 1], coords[i]);
+      return d;
+    }
+
+    function bearingDeg(c1, c2) {
+      const toRad = d => (d * Math.PI) / 180;
+      const toDeg = r => (r * 180) / Math.PI;
+      const lat1 = toRad(c1[0]), lat2 = toRad(c2[0]), dLon = toRad(c2[1] - c1[1]);
+      const y = Math.sin(dLon) * Math.cos(lat2);
+      const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function destinationPoint(origin, distKm, brngDeg) {
+      const R = 6371;
+      const toRad = d => (d * Math.PI) / 180;
+      const toDeg = r => (r * 180) / Math.PI;
+      const dR = distKm / R;
+      const brng = toRad(brngDeg);
+      const lat1 = toRad(origin[0]);
+      const lon1 = toRad(origin[1]);
+      const lat2 = Math.asin(Math.sin(lat1) * Math.cos(dR) + Math.cos(lat1) * Math.sin(dR) * Math.cos(brng));
+      const lon2 = lon1 + Math.atan2(Math.sin(brng) * Math.sin(dR) * Math.cos(lat1), Math.cos(dR) - Math.sin(lat1) * Math.sin(lat2));
+      return [toDeg(lat2), toDeg(lon2)];
+    }
+
+    function degToCompassFr(deg) {
+      const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];
+      return dirs[Math.round(((deg % 360) / 22.5)) % 16];
+    }
+
+    function coordToGridKey(lat, lon) {
+      return `${Math.round(lat * 2500)}_${Math.round(lon * 2500)}`;
+    }
+
+    function latLonToTileXY(lat, lon, z = 14) {
+      const n = Math.pow(2, z);
+      const x = Math.floor(((lon + 180) / 360) * n);
+      const latRad = (lat * Math.PI) / 180;
+      const y = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n);
+      return { x, y, z };
+    }
+
+    function tileXYToBounds(x, y, z = 14) {
+      const n = Math.pow(2, z);
+      const lon1 = (x / n) * 360 - 180;
+      const lon2 = ((x + 1) / n) * 360 - 180;
+      const lat1 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) * 180) / Math.PI;
+      const lat2 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / n))) * 180) / Math.PI;
+      return [[lat2, lon1], [lat1, lon2]];
+    }
+
+    // =========================================================================
+    // INITIALISATION DE LA CARTE & FONDS DE CARTE SANS CLÉ API
+    // =========================================================================
+    function applyBasemapLayer(mode) {
+      if (!map) return;
+      if (baseTileLayer) {
+        map.removeLayer(baseTileLayer);
+      }
+      const configs = {
+        osmfr: {
+          url: 'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
+          options: { subdomains: 'abc', maxZoom: 19, attribution: '&copy; OpenStreetMap France' }
+        },
+        osm: {
+          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          options: { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }
+        },
+        cyclosm: {
+          url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
+          options: { subdomains: 'abc', maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CyclOSM' }
+        },
+        topo: {
+          url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+          options: { subdomains: 'abc', maxZoom: 17, attribution: '&copy; OpenStreetMap, SRTM | &copy; OpenTopoMap (CC-BY-SA)' }
+        }
+      };
+      const cfg = configs[mode] || configs.osmfr;
+      let tileErrors = 0;
+      // referrerPolicy explicite : exigé par tile.openstreetmap.org (Leaflet 1.9.4 ne le définit pas seul)
+      const layer = L.tileLayer(cfg.url, Object.assign({ referrerPolicy: 'strict-origin-when-cross-origin' }, cfg.options));
+      baseTileLayer = layer;
+      layer.on('tileload', () => { tileErrors = 0; });
+      layer.on('tileerror', () => {
+        tileErrors++;
+        // Bascule automatique seulement si ce fond est toujours actif et qu'aucune tuile ne charge
+        if (tileErrors === 6 && layer === baseTileLayer) {
+          const order = ['osmfr', 'osm', 'cyclosm', 'topo'];
+          const next = order[(order.indexOf(mode) + 1) % order.length];
+          state.basemapMode = next;
+          applyBasemapLayer(next);
+          showToast('Fond de carte indisponible — bascule automatique');
+        }
+      });
+      layer.addTo(map);
+      const labelEl = document.getElementById('basemap-label');
+      const labels = {
+        osmfr: 'Fond de carte : OSM France (actif)',
+        osm: 'Fond de carte : OpenStreetMap (actif)',
+        cyclosm: 'Fond de carte : CyclOSM (actif)',
+        topo: 'Fond de carte : OpenTopoMap relief (actif)'
+      };
+      if (labelEl) labelEl.textContent = labels[mode] || labels.osmfr;
+    }
+
+    function switchBaseLayer() {
+      const order = ['osmfr', 'osm', 'cyclosm', 'topo'];
+      const next = order[(order.indexOf(state.basemapMode) + 1) % order.length];
+      state.basemapMode = next;
+      applyBasemapLayer(next);
+      const names = {
+        osmfr: 'Carte OSM France',
+        osm: 'Carte OpenStreetMap',
+        cyclosm: 'Carte CyclOSM',
+        topo: 'Carte OpenTopoMap (relief)'
+      };
+      showToast(`${names[state.basemapMode]} activée`);
+    }
+
+    function initMap() {
+      map = L.map('map', {
+        center: CAMBRAI_COORDS,
+        zoom: 12,
+        zoomControl: false
+      });
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+      applyBasemapLayer(state.basemapMode);
+
+      tilesLayerGroup = L.layerGroup().addTo(map);
+      riddenLayerGroup = L.layerGroup().addTo(map);
+      segmentsLayerGroup = L.layerGroup().addTo(map);
+      routeLayerGroup = L.layerGroup().addTo(map);
+      builderLayerGroup = L.layerGroup().addTo(map);
+
+      map.on('click', (e) => {
+        closeMoreMenu();
+        if (state.isDrawingRoute) {
+          addManualWaypoint([e.latlng.lat, e.latlng.lng]);
+        } else {
+          setCustomLoopOriginPoint([e.latlng.lat, e.latlng.lng]);
+        }
+      });
+
+      loadPersistedData();
+      refreshWindFromCurrentCenter();
+
+      // La taille du conteneur peut changer après l'init (chargement de Tailwind, rotation du téléphone…)
+      setTimeout(() => map && map.invalidateSize(), 300);
+      window.addEventListener('resize', () => map && map.invalidateSize());
+      window.addEventListener('orientationchange', () => setTimeout(() => map && map.invalidateSize(), 250));
+    }
+
+    // =========================================================================
+    // MÉTÉO (VENT & RISQUE DE PLUIE OPEN-METEO)
+    // =========================================================================
+    async function refreshWindFromCurrentCenter() {
+      const center = map ? map.getCenter() : { lat: CAMBRAI_COORDS[0], lng: CAMBRAI_COORDS[1] };
+      try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${center.lat.toFixed(4)}&longitude=${center.lng.toFixed(4)}&current=wind_speed_10m,wind_direction_10m,precipitation&hourly=precipitation_probability&forecast_hours=4&wind_speed_unit=kmh`;
+        const res = await fetch(url);
+        const data = await res.json();
+        const cur = data.current || {};
+        const probs = (data.hourly && data.hourly.precipitation_probability) ? data.hourly.precipitation_probability.slice(0, 3) : [0];
+        const maxProb = Math.max(...probs.map(v => Number(v) || 0));
+        currentWeather = {
+          windSpeedKmh: Math.round(cur.wind_speed_10m ?? 12),
+          windFromDeg: Math.round(cur.wind_direction_10m ?? 225),
+          windDirLabel: degToCompassFr(cur.wind_direction_10m ?? 225),
+          rainProbMax: maxProb,
+          rainMmNow: Number(cur.precipitation ?? 0)
+        };
+        updateWeatherUi();
+        if (state.activeRouteIndex >= 0 && state.routes[state.activeRouteIndex]) {
+          renderRouteCard(state.routes[state.activeRouteIndex]);
+        }
+      } catch (e) {
+        updateWeatherUi();
+      }
+    }
+
+    function updateWeatherUi() {
+      const speedEl = document.getElementById('wind-speed-label');
+      const dirEl = document.getElementById('wind-dir-label');
+      const arrowEl = document.getElementById('wind-arrow-badge');
+      const rainEl = document.getElementById('rain-pill-badge');
+      if (speedEl) speedEl.textContent = `${currentWeather.windSpeedKmh} km/h`;
+      if (dirEl) dirEl.textContent = `Vent ${currentWeather.windDirLabel} (${currentWeather.windFromDeg}°)`;
+      if (arrowEl) arrowEl.style.transform = `rotate(${(currentWeather.windFromDeg + 180 - 45 + 360) % 360}deg)`;
+      if (rainEl) {
+        rainEl.textContent = `💧 ${currentWeather.rainProbMax}%`;
+        rainEl.className = currentWeather.rainProbMax >= 50
+          ? 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700'
+          : 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600';
+      }
+    }
+
+    // =========================================================================
+    // POINT ROUGE DE DÉPART & GPS
+    // =========================================================================
+    function setCustomLoopOriginPoint(coords) {
+      state.loopCustomOriginCoords = coords;
+      if (customOriginMarker) map.removeLayer(customOriginMarker);
+      const icon = L.divIcon({
+        className: 'wind-marker-icon',
+        html: `<div class="w-6 h-6 rounded-full bg-rose-600 border-2 border-white shadow-lg flex items-center justify-center text-white text-[10px] font-black">D</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+      });
+      customOriginMarker = L.marker(coords, { icon, draggable: true }).addTo(map);
+      customOriginMarker.on('dragend', () => {
+        const p = customOriginMarker.getLatLng();
+        state.loopCustomOriginCoords = [p.lat, p.lng];
+        updateLoopOriginSubtitle();
+      });
+      updateLoopOriginSubtitle();
+      const sub = document.getElementById('header-subtitle');
+      if (sub) sub.textContent = `Départ : ${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}`;
+      showToast('Point de départ placé');
+    }
+
+    function clearCustomLoopOriginPoint() {
+      state.loopCustomOriginCoords = null;
+      if (customOriginMarker) {
+        map.removeLayer(customOriginMarker);
+        customOriginMarker = null;
+      }
+      updateLoopOriginSubtitle();
+      const sub = document.getElementById('header-subtitle');
+      if (sub) sub.textContent = 'Touchez la carte pour placer votre départ';
+      showToast('Point de départ retiré');
+    }
+
+    function updateLoopOriginSubtitle() {
+      const el = document.getElementById('loop-origin-subtitle');
+      if (!el) return;
+      if (state.loopCustomOriginCoords) {
+        el.textContent = `Départ : Point rouge (${state.loopCustomOriginCoords[0].toFixed(4)}, ${state.loopCustomOriginCoords[1].toFixed(4)})`;
+      } else if (state.userGpsCoords) {
+        el.textContent = `Départ : Position GPS (${state.userGpsCoords[0].toFixed(4)}, ${state.userGpsCoords[1].toFixed(4)})`;
+      } else {
+        el.textContent = 'Départ : Centre de la carte (touchez la carte pour placer un point rouge)';
+      }
+    }
+
+    function centerOnUserGps() {
+      const lbl = document.getElementById('gps-btn-label');
+      if (!navigator.geolocation) {
+        showToast('Géolocalisation non disponible sur ce navigateur');
+        return;
+      }
+      if (lbl) lbl.textContent = 'GPS...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const coords = [pos.coords.latitude, pos.coords.longitude];
+          state.userGpsCoords = coords;
+          if (lbl) lbl.textContent = 'GPS';
+          if (userLocationMarker) map.removeLayer(userLocationMarker);
+          const icon = L.divIcon({
+            className: 'wind-marker-icon',
+            html: `<div class="relative w-5 h-5 flex items-center justify-center"><span class="gps-pulse absolute inset-0 rounded-full bg-sky-500"></span><span class="w-3.5 h-3.5 rounded-full bg-sky-600 border-2 border-white shadow"></span></div>`,
+            iconSize: [20, 20],
+            iconAnchor: [10, 10]
+          });
+          userLocationMarker = L.marker(coords, { icon }).addTo(map);
+          map.setView(coords, 13);
+          updateLoopOriginSubtitle();
+          refreshWindFromCurrentCenter();
+          showToast('Position GPS centrée');
+        },
+        () => {
+          if (lbl) lbl.textContent = 'GPS';
+          showToast('Position GPS indisponible — touchez la carte pour placer un départ');
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    }
+
+    // =========================================================================
+    // ROUTAGE VALHALLA & GÉNÉRATEUR DE BOUCLES
+    // =========================================================================
+    function decodePolyline6(str) {
+      let index = 0, lat = 0, lng = 0;
+      const coordinates = [];
+      while (index < str.length) {
+        let b, shift = 0, result = 0;
+        do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+        lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+        shift = 0; result = 0;
+        do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+        lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+        coordinates.push([lat / 1e6, lng / 1e6]);
+      }
+      return coordinates;
+    }
+
+    async function fetchValhallaRoute(waypoints, mode = 'quiet') {
+      const locations = waypoints.map(w => ({ lat: w[0], lon: w[1], type: 'break' }));
+      const body = {
+        locations,
+        costing: 'bicycle',
+        costing_options: {
+          bicycle: {
+            bicycle_type: 'Road',
+            use_roads: mode === 'quiet' ? 0.25 : 0.55,
+            use_hills: 0.4,
+            avoid_bad_surfaces: 0.9
+          }
+        },
+        directions_options: { units: 'kilometers', language: 'fr-FR' }
+      };
+      const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) throw new Error('Valhalla indisponible');
+      const data = await res.json();
+      const coords = [];
+      for (const leg of (data.trip?.legs || [])) {
+        const pts = decodePolyline6(leg.shape);
+        if (coords.length > 0 && pts.length > 0) pts.shift();
+        coords.push(...pts);
+      }
+      return coords;
+    }
+
+    function openLoopGeneratorModal() {
+      updateLoopOriginSubtitle();
+      const modal = document.getElementById('loop-modal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
+      selectLoopDirection(state.loopDirection);
+    }
+
+    function closeLoopGeneratorModal() {
+      const modal = document.getElementById('loop-modal');
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+    }
+
+    function selectLoopDirection(dir) {
+      const mapDir = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
+      state.loopDirection = dir;
+      state.loopDirectionDeg = mapDir[dir] ?? 0;
+      document.querySelectorAll('.dir-btn').forEach(btn => {
+        const active = btn.dataset.dir === dir;
+        btn.className = active
+          ? 'dir-btn py-2 rounded-xl border-2 border-[#fc5200] bg-orange-50 text-xs font-extrabold text-[#fc5200]'
+          : 'dir-btn py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700';
+      });
+    }
+
+    function setHeadwindDirection() {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      const idx = Math.round(((currentWeather.windFromDeg % 360) / 45)) % 8;
+      selectLoopDirection(dirs[idx]);
+      showToast(`Direction calée face au vent (${dirs[idx]})`);
+    }
+
+    function updateLoopDistance(val) {
+      state.loopDistanceKm = Number(val);
+      const slider = document.getElementById('loop-distance-slider');
+      const display = document.getElementById('loop-distance-display');
+      if (slider) slider.value = state.loopDistanceKm;
+      if (display) display.textContent = `${state.loopDistanceKm} km`;
+    }
+
+    function selectLoopRoutingMode(mode) {
+      state.loopRoutingMode = mode;
+      const q = document.getElementById('mode-quiet');
+      const b = document.getElementById('mode-balanced');
+      if (q && b) {
+        q.className = mode === 'quiet'
+          ? 'py-2.5 px-3 rounded-xl border-2 border-[#fc5200] bg-orange-50 text-xs font-extrabold text-slate-900 flex items-center justify-center gap-1.5'
+          : 'py-2.5 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5';
+        b.className = mode === 'balanced'
+          ? 'py-2.5 px-3 rounded-xl border-2 border-[#fc5200] bg-orange-50 text-xs font-extrabold text-slate-900 flex items-center justify-center gap-1.5'
+          : 'py-2.5 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5';
+      }
+    }
+
+    async function generateSmartLoops() {
+      const btn = document.getElementById('btn-generate-loop');
+      const origin = state.loopCustomOriginCoords || state.userGpsCoords || [map.getCenter().lat, map.getCenter().lng];
+      const targetKm = state.loopDistanceKm;
+      const baseDeg = state.loopDirectionDeg;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span>Calcul Valhalla en cours...</span>`;
+      }
+      try {
+        const r = targetKm / (2 * Math.PI) * 1.18;
+        const variants = [
+          { name: `Boucle ${state.loopDirection} — Variante Est`, angles: [baseDeg - 28, baseDeg, baseDeg + 34] },
+          { name: `Boucle ${state.loopDirection} — Variante Ouest`, angles: [baseDeg + 28, baseDeg, baseDeg - 34] },
+          { name: `Boucle ${state.loopDirection} — Grande Boucle`, angles: [baseDeg - 20, baseDeg + 15, baseDeg + 45] }
+        ];
+        const generated = [];
+        for (const v of variants) {
+          const p1 = destinationPoint(origin, r * 0.95, v.angles[0]);
+          const p2 = destinationPoint(origin, r * 1.35, v.angles[1]);
+          const p3 = destinationPoint(origin, r * 0.9, v.angles[2]);
+          const coords = await fetchValhallaRoute([origin, p1, p2, p3, origin], state.loopRoutingMode);
+          if (coords.length > 5) {
+            generated.push(buildRouteObject(v.name, coords));
+          }
+        }
+        if (generated.length === 0) throw new Error('Aucune boucle générée');
+        if (state.loopPrioritizeUnridden) {
+          generated.sort((a, b) => (b.newTilesCount * 5 + b.newPct) - (a.newTilesCount * 5 + a.newPct));
+        }
+        state.routes = generated;
+        state.activeRouteIndex = 0;
+        closeLoopGeneratorModal();
+        displayRouteOnMap(state.routes[0]);
+        showToast(`${generated.length} boucles générées`);
+      } catch (e) {
+        showToast('Erreur de calcul Valhalla — vérifiez votre connexion');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Générer 3 boucles optimisées</span>`;
+          if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+      }
+    }
+
+    // =========================================================================
+    // ANALYSE D'UN ITINÉRAIRE (NOUVELLES ROUTES, TUILES, VENT, SEGMENTS, CÔTES)
+    // =========================================================================
+    function buildRouteObject(name, coords) {
+      const distKm = computePathDistanceKm(coords);
+      let newKm = 0;
+      const newTiles = new Set();
+      for (let i = 1; i < coords.length; i++) {
+        const segKm = haversineKm(coords[i - 1], coords[i]);
+        const midLat = (coords[i - 1][0] + coords[i][0]) / 2;
+        const midLon = (coords[i - 1][1] + coords[i][1]) / 2;
+        const isRidden = state.riddenGridIndex.has(coordToGridKey(midLat, midLon));
+        if (!isRidden) newKm += segKm;
+        const t = latLonToTileXY(midLat, midLon, 14);
+        const tKey = `${t.z}/${t.x}/${t.y}`;
+        if (!state.statshuntersTileKeys.has(tKey)) newTiles.add(tKey);
+      }
+      const newPct = distKm > 0 ? Math.round((newKm / distKm) * 100) : 100;
+      const matchedSegments = detectStravaSegmentsAlongRoute(coords);
+      const route = {
+        id: 'rt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name,
+        coords,
+        distKm,
+        newKm,
+        newPct,
+        newTilesCount: newTiles.size,
+        elevGainM: null,
+        climbs: [],
+        matchedSegments
+      };
+      enrichRouteElevation(route);
+      return route;
+    }
+
+    async function enrichRouteElevation(route) {
+      try {
+        const step = Math.max(1, Math.floor(route.coords.length / 80));
+        const sampled = route.coords.filter((_, idx) => idx % step === 0);
+        if (sampled[sampled.length - 1] !== route.coords[route.coords.length - 1]) {
+          sampled.push(route.coords[route.coords.length - 1]);
+        }
+        const lats = sampled.map(c => c[0].toFixed(5)).join(',');
+        const lons = sampled.map(c => c[1].toFixed(5)).join(',');
+        const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lons}`);
+        const data = await res.json();
+        const elevs = data.elevation || [];
+        if (elevs.length === sampled.length) {
+          let gain = 0;
+          const climbs = [];
+          let climbStart = null;
+          for (let i = 1; i < elevs.length; i++) {
+            const dElev = elevs[i] - elevs[i - 1];
+            const dKm = haversineKm(sampled[i - 1], sampled[i]);
+            if (dElev > 0) gain += dElev;
+            const grade = dKm > 0.03 ? (dElev / (dKm * 1000)) * 100 : 0;
+            if (grade >= 4.0) {
+              if (!climbStart) climbStart = { idx: i - 1, elev: elevs[i - 1], distKm: 0, gainM: 0 };
+              climbStart.distKm += dKm;
+              climbStart.gainM += Math.max(0, dElev);
+            } else if (climbStart) {
+              if (climbStart.distKm >= 0.15) {
+                climbs.push({
+                  startIdx: climbStart.idx,
+                  endIdx: i - 1,
+                  coords: sampled.slice(climbStart.idx, i),
+                  distKm: climbStart.distKm,
+                  gainM: Math.round(climbStart.gainM),
+                  avgGrade: Math.round((climbStart.gainM / (climbStart.distKm * 1000)) * 1000) / 10
+                });
+              }
+              climbStart = null;
+            }
+          }
+          route.elevGainM = Math.round(gain);
+          route.climbs = climbs;
+          if (state.routes[state.activeRouteIndex]?.id === route.id) {
+            renderRouteClimbsOverlay(route);
+            renderRouteCard(route);
+          }
+        }
+      } catch (e) {
+        route.elevGainM = 0;
+        route.climbs = [];
+        if (state.routes[state.activeRouteIndex]?.id === route.id) renderRouteCard(route);
+      }
+    }
+
+    function computeWindBreakdown(coords) {
+      let favKm = 0, crossKm = 0, headKm = 0;
+      const windToDeg = (currentWeather.windFromDeg + 180) % 360;
+      for (let i = 1; i < coords.length; i++) {
+        const segKm = haversineKm(coords[i - 1], coords[i]);
+        const brng = bearingDeg(coords[i - 1], coords[i]);
+        let diff = Math.abs(((brng - windToDeg + 540) % 360) - 180);
+        if (diff <= 55) favKm += segKm;
+        else if (diff >= 125) headKm += segKm;
+        else crossKm += segKm;
+      }
+      const total = favKm + crossKm + headKm || 1;
+      return {
+        favPct: Math.round((favKm / total) * 100),
+        crossPct: Math.round((crossKm / total) * 100),
+        headPct: Math.max(0, 100 - Math.round((favKm / total) * 100) - Math.round((crossKm / total) * 100))
+      };
+    }
+
+    function displayRouteOnMap(route, opts = {}) {
+      if (!route || !map || !routeLayerGroup) return;
+      routeLayerGroup.clearLayers();
+      const coords = route.coords;
+      if (!coords || coords.length < 2) return;
+
+      // Recalcule les segments (certains ont pu être importés après la création de l'itinéraire)
+      route.matchedSegments = detectStravaSegmentsAlongRoute(coords);
+
+      // Halo blanc de lisibilité
+      L.polyline(coords, { color: '#ffffff', weight: 8, opacity: 0.9, interactive: false }).addTo(routeLayerGroup);
+
+      // Tracé bicolore : Vert (nouvelle route) / Ambre (déjà roulée)
+      let chunk = [coords[0]];
+      let chunkRidden = state.riddenGridIndex.has(coordToGridKey(coords[0][0], coords[0][1]));
+      for (let i = 1; i < coords.length; i++) {
+        const midLat = (coords[i - 1][0] + coords[i][0]) / 2;
+        const midLon = (coords[i - 1][1] + coords[i][1]) / 2;
+        const isRidden = state.riddenGridIndex.has(coordToGridKey(midLat, midLon));
+        if (isRidden === chunkRidden) {
+          chunk.push(coords[i]);
+        } else {
+          L.polyline(chunk, { color: chunkRidden ? '#f59e0b' : '#10b981', weight: 5, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
+          chunk = [coords[i - 1], coords[i]];
+          chunkRidden = isRidden;
+        }
+      }
+      if (chunk.length >= 2) {
+        L.polyline(chunk, { color: chunkRidden ? '#f59e0b' : '#10b981', weight: 5, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
+      }
+
+      // Flèches directionnelles & vent
+      const step = Math.max(8, Math.floor(coords.length / 12));
+      const windToDeg = (currentWeather.windFromDeg + 180) % 360;
+      for (let i = step; i < coords.length - 1; i += step) {
+        const brng = bearingDeg(coords[i], coords[i + 1]);
+        const diff = Math.abs(((brng - windToDeg + 540) % 360) - 180);
+        const bg = diff <= 55 ? '#10b981' : diff >= 125 ? '#e11d48' : '#0284c7';
+        const icon = L.divIcon({
+          className: 'wind-marker-icon',
+          html: `<div style="transform: rotate(${brng}deg); background:${bg};" class="w-4 h-4 rounded-full border border-white shadow flex items-center justify-center text-white text-[9px] font-black">↑</div>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8]
+        });
+        L.marker(coords[i], { icon, interactive: false }).addTo(routeLayerGroup);
+      }
+
+      // Segments Strava empruntés sur ce parcours
+      (route.matchedSegments || []).forEach(seg => {
+        L.polyline(seg.coords, { color: '#7c3aed', weight: 6, opacity: 0.9, interactive: false }).addTo(routeLayerGroup);
+        const mid = seg.coords[Math.floor(seg.coords.length / 2)];
+        const flagIcon = L.divIcon({
+          className: 'wind-marker-icon',
+          html: `<div class="px-1.5 py-0.5 rounded-full bg-violet-700 text-white text-[9px] font-extrabold border border-white shadow whitespace-nowrap">🏁 ${escapeHtml(seg.name)}</div>`,
+          iconAnchor: [20, 10]
+        });
+        L.marker(mid, { icon: flagIcon }).addTo(routeLayerGroup);
+      });
+
+      renderRouteClimbsOverlay(route);
+      if (opts.fit !== false) fitMapToActiveRoute(coords);
+      renderRouteCard(route);
+    }
+
+    function renderRouteClimbsOverlay(route) {
+      if (!routeLayerGroup || !route.climbs) return;
+      route.climbs.forEach(c => {
+        if (!c.coords || c.coords.length < 2) return;
+        const color = c.avgGrade >= 7 ? '#dc2626' : '#f97316';
+        L.polyline(c.coords, { color: '#ffffff', weight: 9, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
+        L.polyline(c.coords, { color, weight: 6, opacity: 1, interactive: false }).addTo(routeLayerGroup);
+        const mid = c.coords[Math.floor(c.coords.length / 2)];
+        const badge = L.divIcon({
+          className: 'wind-marker-icon',
+          html: `<div style="background:${color}" class="px-1.5 py-0.5 rounded-full text-white text-[9px] font-black border border-white shadow whitespace-nowrap">▲ ${c.avgGrade}% (${c.distKm.toFixed(1)} km)</div>`,
+          iconAnchor: [24, 10]
+        });
+        L.marker(mid, { icon: badge }).addTo(routeLayerGroup);
+      });
+    }
+
+    function fitMapToActiveRoute(coords) {
+      if (!map || !coords || coords.length < 2) return;
+      const bounds = L.latLngBounds(coords);
+      const savedOpen = !document.getElementById('saved-routes-modal')?.classList.contains('hidden');
+      const size = map.getSize();
+      map.fitBounds(bounds, {
+        paddingTopLeft: [Math.min(savedOpen ? 310 : 30, size.x * 0.4), Math.min(110, size.y * 0.25)],
+        paddingBottomRight: [Math.min(30, size.x * 0.1), Math.min(220, size.y * 0.35)]
+      });
+    }
+
+    // =========================================================================
+    // FICHE RÉSUMÉ D'ITINÉRAIRE & NAVIGATION ENTRE VARIANTES
+    // =========================================================================
+    function renderRouteCard(route) {
+      const card = document.getElementById('route-card');
+      if (!card || !route) return;
+      card.classList.remove('hidden');
+
+      const savedOpen = !document.getElementById('saved-routes-modal')?.classList.contains('hidden');
+      if (savedOpen) {
+        card.style.left = 'auto';
+        card.style.right = '12px';
+        card.style.transform = 'none';
+      } else if (!state.routeCardCustomPos) {
+        card.style.left = '50%';
+        card.style.right = 'auto';
+        card.style.transform = 'translateX(-50%)';
+      }
+
+      document.getElementById('route-card-title').textContent = route.name;
+      document.getElementById('route-card-desc').textContent = `${route.distKm.toFixed(1)} km • ${route.newPct}% d'itinéraires nouveaux`;
+      document.getElementById('route-stat-dist').textContent = `${route.distKm.toFixed(1)} km`;
+      document.getElementById('route-stat-elev').textContent = route.elevGainM !== null ? `${route.elevGainM} m` : '...';
+      document.getElementById('route-stat-new-pct').textContent = `${route.newPct} %`;
+      document.getElementById('route-stat-segments').textContent = `${(route.matchedSegments || []).length}`;
+      document.getElementById('route-stat-tiles').textContent = `+${route.newTilesCount}`;
+
+      document.getElementById('route-card-counter').textContent = `${state.activeRouteIndex + 1} / ${state.routes.length}`;
+      const dotsEl = document.getElementById('route-card-dots');
+      dotsEl.innerHTML = state.routes.map((_, i) =>
+        `<button type="button" onclick="selectRouteVariant(${i})" class="w-2 h-2 rounded-full ${i === state.activeRouteIndex ? 'bg-[#fc5200]' : 'bg-slate-300'}"></button>`
+      ).join('');
+
+      // Segments Strava sur le parcours
+      const segBox = document.getElementById('route-segments-box');
+      const segList = document.getElementById('route-segments-list');
+      const segBadge = document.getElementById('route-segments-badge');
+      const segs = route.matchedSegments || [];
+      if (segs.length > 0) {
+        segBox.classList.remove('hidden');
+        segBadge.textContent = `${segs.length} segment${segs.length > 1 ? 's' : ''}`;
+        segList.innerHTML = segs.map((s, idx) =>
+          `<button type="button" onclick="zoomToMatchedSegment(${idx})" class="w-full flex items-center justify-between px-2 py-1 rounded-lg bg-white/90 hover:bg-white border border-orange-200/80 text-left">
+            <span class="font-bold truncate pr-2">🏁 ${escapeHtml(s.name)}</span>
+            <span class="text-[10px] font-extrabold text-[#fc5200] shrink-0">${s.distKm.toFixed(2)} km</span>
+          </button>`
+        ).join('');
+      } else {
+        segBox.classList.add('hidden');
+      }
+
+      // Montées > 4%
+      const climbsBadge = document.getElementById('route-climbs-badge');
+      const climbsList = document.getElementById('route-climbs-list');
+      if (route.elevGainM === null) {
+        climbsBadge.textContent = 'Calcul...';
+        climbsList.innerHTML = `<p class="text-[11px] text-amber-800/80">Analyse du profil altimétrique en cours...</p>`;
+      } else if (!route.climbs || route.climbs.length === 0) {
+        climbsBadge.textContent = '0 côte > 4%';
+        climbsList.innerHTML = `<p class="text-[11px] text-amber-800/80">Parcours roulant sans montée soutenue &gt; 4 %.</p>`;
+      } else {
+        climbsBadge.textContent = `${route.climbs.length} montée${route.climbs.length > 1 ? 's' : ''}`;
+        climbsList.innerHTML = route.climbs.map((c, idx) =>
+          `<button type="button" onclick="zoomToClimb(${idx})" class="w-full flex items-center justify-between px-2 py-1 rounded-lg bg-white/90 hover:bg-white border border-amber-200/80 text-left">
+            <span class="font-bold">⛰️ Côte #${idx + 1} (${c.distKm.toFixed(2)} km • +${c.gainM} m)</span>
+            <span class="text-[10px] font-black text-orange-600">${c.avgGrade}%</span>
+          </button>`
+        ).join('');
+      }
+
+      // Vent
+      const w = computeWindBreakdown(route.coords);
+      document.getElementById('route-wind-speed-badge').textContent = `${currentWeather.windSpeedKmh} km/h (${currentWeather.windDirLabel})`;
+      document.getElementById('wind-bar-favorable').style.width = `${w.favPct}%`;
+      document.getElementById('wind-bar-cross').style.width = `${w.crossPct}%`;
+      document.getElementById('wind-bar-headwind').style.width = `${w.headPct}%`;
+      document.getElementById('route-wind-fav-pct').textContent = `Favorable : ${w.favPct}%`;
+      document.getElementById('route-wind-cross-pct').textContent = `Latéral : ${w.crossPct}%`;
+      document.getElementById('route-wind-head-pct').textContent = `Défav. : ${w.headPct}%`;
+
+      // Pluie
+      const pRain = currentWeather.rainProbMax;
+      document.getElementById('route-rain-title').textContent = `Risque de pluie : ${pRain}%`;
+      document.getElementById('route-rain-badge').textContent = pRain >= 60 ? 'Pluie probable' : pRain >= 30 ? 'Risque modéré' : 'Temps sec';
+
+      // Légende
+      document.getElementById('route-legend-new-km').textContent = `${route.newKm.toFixed(1)} km`;
+      document.getElementById('route-legend-new-pct').textContent = `${route.newPct}%`;
+      document.getElementById('route-legend-old-pct').textContent = `${Math.max(0, 100 - route.newPct)}%`;
+    }
+
+    function selectRouteVariant(idx) {
+      if (idx < 0 || idx >= state.routes.length) return;
+      state.activeRouteIndex = idx;
+      displayRouteOnMap(state.routes[idx]);
+    }
+
+    function zoomToClimb(idx) {
+      const route = state.routes[state.activeRouteIndex];
+      const climb = route?.climbs?.[idx];
+      if (climb && climb.coords?.length >= 2) {
+        map.fitBounds(L.latLngBounds(climb.coords), { padding: [80, 80], maxZoom: 15 });
+        showToast(`Côte #${idx + 1} : ${climb.avgGrade}% sur ${climb.distKm.toFixed(2)} km`);
+      }
+    }
+
+    function zoomToMatchedSegment(idx) {
+      const route = state.routes[state.activeRouteIndex];
+      const seg = route?.matchedSegments?.[idx];
+      if (seg && seg.coords?.length >= 2) {
+        map.fitBounds(L.latLngBounds(seg.coords), { padding: [80, 80], maxZoom: 15 });
+        showToast(`Segment : ${seg.name}`);
+      }
+    }
+
+    function closeRouteCard() {
+      const card = document.getElementById('route-card');
+      if (card) card.classList.add('hidden');
+    }
+
+    function resetRouteCardPosition() {
+      state.routeCardCustomPos = null;
+      const card = document.getElementById('route-card');
+      if (!card) return;
+      card.style.top = 'auto';
+      card.style.bottom = '12px';
+      card.style.left = '50%';
+      card.style.right = 'auto';
+      card.style.transform = 'translateX(-50%)';
+    }
+
+    function setupRouteCardSwipeGestures() {
+      const handle = document.getElementById('route-card-drag-handle');
+      const card = document.getElementById('route-card');
+      if (!handle || !card) return;
+      let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+      const onStart = (cx, cy) => {
+        dragging = true;
+        const rect = card.getBoundingClientRect();
+        startX = cx;
+        startY = cy;
+        origLeft = rect.left;
+        origTop = rect.top;
+        card.style.transform = 'none';
+        card.style.bottom = 'auto';
+        card.style.right = 'auto';
+        card.style.left = `${origLeft}px`;
+        card.style.top = `${origTop}px`;
+      };
+      const onMove = (cx, cy) => {
+        if (!dragging) return;
+        const nx = Math.max(6, Math.min(window.innerWidth - card.offsetWidth - 6, origLeft + (cx - startX)));
+        const ny = Math.max(60, Math.min(window.innerHeight - 60, origTop + (cy - startY)));
+        card.style.left = `${nx}px`;
+        card.style.top = `${ny}px`;
+        state.routeCardCustomPos = { left: nx, top: ny };
+      };
+      const onEnd = () => { dragging = false; };
+
+      handle.addEventListener('mousedown', e => { if (!e.target.closest('button')) onStart(e.clientX, e.clientY); });
+      window.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+      window.addEventListener('mouseup', onEnd);
+      handle.addEventListener('touchstart', e => { if (!e.target.closest('button') && e.touches[0]) onStart(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+      window.addEventListener('touchmove', e => { if (dragging && e.touches[0]) onMove(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+      window.addEventListener('touchend', onEnd);
+    }
+
+    function reverseActiveRoute() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const reversedCoords = [...route.coords].reverse();
+      const updated = buildRouteObject(route.name + ' (Inversé)', reversedCoords);
+      state.routes[state.activeRouteIndex] = updated;
+      displayRouteOnMap(updated);
+      showToast('Sens de l’itinéraire inversé');
+    }
+
+    function cleanOutAndBacksFromCoords(coords) {
+      if (coords.length < 10) return coords;
+      const result = [coords[0]];
+      for (let i = 1; i < coords.length; i++) {
+        if (result.length >= 2) {
+          const prev = result[result.length - 2];
+          if (haversineKm(prev, coords[i]) < 0.035) {
+            result.pop();
+            continue;
+          }
+        }
+        result.push(coords[i]);
+      }
+      return result;
+    }
+
+    function cleanActiveRouteOutAndBacks() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const cleaned = cleanOutAndBacksFromCoords(route.coords);
+      const updated = buildRouteObject(route.name, cleaned);
+      state.routes[state.activeRouteIndex] = updated;
+      displayRouteOnMap(updated);
+      showToast('Allers-retours nettoyés');
+    }
+
+    function deleteActiveRoute() {
+      if (state.activeRouteIndex < 0) return;
+      state.routes.splice(state.activeRouteIndex, 1);
+      if (state.routes.length === 0) {
+        state.activeRouteIndex = -1;
+        routeLayerGroup.clearLayers();
+        closeRouteCard();
+      } else {
+        state.activeRouteIndex = Math.min(state.activeRouteIndex, state.routes.length - 1);
+        displayRouteOnMap(state.routes[state.activeRouteIndex]);
+      }
+      showToast('Itinéraire supprimé');
+    }
+
+    function exportActiveRouteGpx() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const trkpts = route.coords.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloTrack">\n  <trk>\n    <name>${escapeHtml(route.name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
+      const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${route.name.replace(/[^a-z0-9_-]/gi, '_')}.gpx`;
+      a.click();
+      showToast('Fichier GPX exporté');
+    }
+
+    // =========================================================================
+    // TRACEUR MANUEL
+    // =========================================================================
+    function toggleRouteBuilder(forceState) {
+      state.isDrawingRoute = typeof forceState === 'boolean' ? forceState : !state.isDrawingRoute;
+      const bar = document.getElementById('builder-toolbar');
+      const btn = document.getElementById('btn-manual-builder');
+      if (state.isDrawingRoute) {
+        bar?.classList.remove('hidden');
+        btn?.classList.add('ring-2', 'ring-emerald-500');
+        showToast('Mode traceur manuel activé — touchez la carte');
+      } else {
+        bar?.classList.add('hidden');
+        btn?.classList.remove('ring-2', 'ring-emerald-500');
+      }
+      renderStravaSegmentsLayer();
+    }
+
+    async function addManualWaypoint(latlng) {
+      state.builderWaypoints.push(latlng);
+      await rebuildManualPath();
+    }
+
+    async function undoRoutePoint() {
+      state.builderWaypoints.pop();
+      await rebuildManualPath();
+    }
+
+    async function closeLoopRoute() {
+      if (state.builderWaypoints.length >= 2) {
+        state.builderWaypoints.push(state.builderWaypoints[0]);
+        await rebuildManualPath();
+      }
+    }
+
+    function cleanBuilderOutAndBacks() {
+      state.builderCoords = cleanOutAndBacksFromCoords(state.builderCoords);
+      renderBuilderLayer();
+    }
+
+    let manualPathSeq = 0;
+    async function rebuildManualPath() {
+      const seq = ++manualPathSeq;
+      if (state.builderWaypoints.length === 0) {
+        state.builderCoords = [];
+        renderBuilderLayer();
+        return;
+      }
+      if (state.builderWaypoints.length === 1) {
+        state.builderCoords = [...state.builderWaypoints];
+        renderBuilderLayer();
+        return;
+      }
+      let coords;
+      try {
+        coords = await fetchValhallaRoute(state.builderWaypoints, state.loopRoutingMode);
+        if (coords.length < 2) coords = [...state.builderWaypoints];
+      } catch (e) {
+        coords = [...state.builderWaypoints];
+      }
+      if (seq !== manualPathSeq) return; // une réponse plus récente existe
+      state.builderCoords = coords;
+      renderBuilderLayer();
+    }
+
+    function renderBuilderLayer() {
+      if (!builderLayerGroup) return;
+      builderLayerGroup.clearLayers();
+      state.builderWaypoints.forEach((pt, i) => {
+        L.circleMarker(pt, {
+          radius: i === 0 ? 7 : 5,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: i === 0 ? '#10b981' : '#0f172a',
+          fillOpacity: 1
+        }).addTo(builderLayerGroup);
+      });
+      if (state.builderCoords.length >= 2) {
+        L.polyline(state.builderCoords, { color: '#10b981', weight: 5 }).addTo(builderLayerGroup);
+      }
+      const km = computePathDistanceKm(state.builderCoords);
+      const pill = document.getElementById('builder-stats-pill');
+      if (pill) pill.textContent = `${km.toFixed(1)} km`;
+    }
+
+    function finishManualRoute() {
+      if (state.builderCoords.length < 2) {
+        showToast('Ajoutez au moins 2 points sur la carte');
+        return;
+      }
+      const rt = buildRouteObject(`Tracé manuel (${computePathDistanceKm(state.builderCoords).toFixed(1)} km)`, state.builderCoords);
+      state.routes.unshift(rt);
+      state.activeRouteIndex = 0;
+      state.builderWaypoints = [];
+      state.builderCoords = [];
+      builderLayerGroup.clearLayers();
+      toggleRouteBuilder(false);
+      displayRouteOnMap(rt);
+    }
+
+    // =========================================================================
+    // BIBLIOTHÈQUE MES ITINÉRAIRES ENREGISTRÉS (GAUCHE)
+    // =========================================================================
+    function persistSavedRoutes() {
+      safeSetItem('velotrack_saved_routes_v1', JSON.stringify(state.savedRoutes), 'les itinéraires');
+      updateSavedRoutesBadge();
+    }
+
+    function updateSavedRoutesBadge() {
+      const badge = document.getElementById('saved-routes-badge');
+      if (badge) badge.textContent = `Mes itinéraires (${state.savedRoutes.length})`;
+    }
+
+    function saveActiveRouteToLibrary() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const copy = {
+        ...route,
+        id: 'saved_' + Date.now(),
+        savedDate: new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
+      };
+      state.savedRoutes.unshift(copy);
+      persistSavedRoutes();
+      renderSavedRoutesList();
+      showToast('Itinéraire enregistré dans Mes itinéraires');
+    }
+
+    function openSavedRoutesModal() {
+      const modal = document.getElementById('saved-routes-modal');
+      if (!modal) return;
+      modal.classList.remove('hidden');
+      renderSavedRoutesList();
+      if (state.activeRouteIndex >= 0 && state.routes[state.activeRouteIndex]) {
+        renderRouteCard(state.routes[state.activeRouteIndex]);
+        fitMapToActiveRoute(state.routes[state.activeRouteIndex].coords);
+      }
+    }
+
+    function closeSavedRoutesModal() {
+      const modal = document.getElementById('saved-routes-modal');
+      if (modal) modal.classList.add('hidden');
+      if (state.activeRouteIndex >= 0 && state.routes[state.activeRouteIndex]) {
+        renderRouteCard(state.routes[state.activeRouteIndex]);
+        fitMapToActiveRoute(state.routes[state.activeRouteIndex].coords);
+      }
+    }
+
+    function renderSavedRoutesList() {
+      const list = document.getElementById('saved-routes-list');
+      if (!list) return;
+      if (state.savedRoutes.length === 0) {
+        list.innerHTML = `<div class="text-center py-8 text-xs text-slate-500">Aucun itinéraire enregistré.<br/>Générez une boucle puis appuyez sur <strong>Sauver</strong>.</div>`;
+        return;
+      }
+      list.innerHTML = state.savedRoutes.map((rt, idx) => `
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-extrabold text-slate-900 truncate">${escapeHtml(rt.name)}</div>
+              <div class="text-[11px] font-semibold text-slate-500 mt-0.5">${Number(rt.distKm).toFixed(1)} km • ${rt.elevGainM ?? '--'} m D+</div>
+            </div>
+            <span class="text-[10px] font-bold text-slate-400 shrink-0">${rt.savedDate || ''}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-[10px] font-bold text-emerald-700">• ${rt.newPct ?? 100}% inédit • +${rt.newTilesCount ?? 0} tuiles</div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="loadSavedRouteOnMap(${idx})" class="px-2.5 py-1 rounded-xl bg-[#fc5200] text-white text-[11px] font-extrabold">Voir</button>
+              <button type="button" onclick="deleteSavedRouteFromLibrary(${idx})" class="p-1.5 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-rose-600">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    function loadSavedRouteOnMap(idx) {
+      const saved = state.savedRoutes[idx];
+      if (!saved) return;
+      const rebuilt = buildRouteObject(saved.name, saved.coords);
+      state.routes = [rebuilt];
+      state.activeRouteIndex = 0;
+      displayRouteOnMap(rebuilt);
+      showToast(`Parcours affiché : ${saved.name}`);
+    }
+
+    function deleteSavedRouteFromLibrary(idx) {
+      state.savedRoutes.splice(idx, 1);
+      persistSavedRoutes();
+      renderSavedRoutesList();
+      showToast('Parcours supprimé');
+    }
+
+    // =========================================================================
+    // IMPORT UNIVERSEL : SEGMENTS STRAVA (.FIT / .ZIP) & STATSHUNTERS
+    // =========================================================================
+    function toggleMoreMenu() {
+      const menu = document.getElementById('more-menu');
+      if (menu) menu.classList.toggle('hidden');
+    }
+
+    function closeMoreMenu() {
+      const menu = document.getElementById('more-menu');
+      if (menu) menu.classList.add('hidden');
+    }
+
+    function triggerUniversalFileImport(asSegments = false) {
+      state.importAsSegments = !!asSegments;
+      const input = document.getElementById('universal-file-input');
+      if (input) {
+        input.value = '';
+        input.click();
+      }
+    }
+
+    function isFitBuffer(u8) {
+      return u8.length >= 12 && String.fromCharCode(u8[8], u8[9], u8[10], u8[11]) === '.FIT';
+    }
+
+    async function handleUniversalFileUpload(event) {
+      const files = Array.from(event.target.files || []);
+      const forceSegments = state.importAsSegments;
+      state.importAsSegments = false;
+      closeMoreMenu();
+      if (files.length === 0) return;
+      showToast('Import en cours…', 10000);
+
+      const stats = { segments: 0, activities: 0, tiles: 0, duplicates: 0, failed: 0 };
+      const TEXT_EXT = /\.(gpx|kml|geojson|json|xml)$/i;
+
+      const processBuffer = async (buf, name, context, depth) => {
+        const u8 = new Uint8Array(buf);
+        const lower = name.toLowerCase();
+        const isZip = u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4b;
+
+        if (isZip) {
+          if (typeof JSZip === 'undefined' || depth > 2) { stats.failed++; return; }
+          const zip = await JSZip.loadAsync(buf);
+          for (const entry of Object.values(zip.files)) {
+            if (entry.dir) continue;
+            const base = entry.name.split('/').pop();
+            if (entry.name.startsWith('__MACOSX') || base.startsWith('.')) continue;
+            const eBuf = await entry.async('arraybuffer');
+            await processBuffer(eBuf, entry.name, `${context}/${entry.name}`, depth + 1);
+          }
+          return;
+        }
+
+        if (isFitBuffer(u8) || lower.endsWith('.fit')) {
+          const parsedFit = parseFitFileBuffer(buf, name);
+          if (parsedFit && parsedFit.coords.length >= 2) {
+            if (addStravaSegment(parsedFit.name, parsedFit.coords)) stats.segments++;
+            else stats.duplicates++;
+          } else {
+            stats.failed++;
+          }
+          return;
+        }
+
+        // Fichiers texte : toujours tentés au premier niveau, seulement par extension dans un ZIP
+        if (depth === 0 || TEXT_EXT.test(lower)) {
+          const txt = new TextDecoder('utf-8').decode(u8);
+          const res = parseGeographicText(txt, context, forceSegments);
+          stats.segments += res.segments;
+          stats.activities += res.activities;
+          stats.tiles += res.tiles;
+          stats.duplicates += res.duplicates;
+        }
+      };
+
+      for (const file of files) {
+        try {
+          const buf = await file.arrayBuffer();
+          await processBuffer(buf, file.name, file.name, 0);
+        } catch (err) {
+          stats.failed++;
+          console.error('[VeloTrack Import]', file.name, err);
+        }
+      }
+
+      if (stats.segments > 0) {
+        state.showStravaSegments = true;
+        renderStravaSegmentsLayer();
+        persistStravaSegments();
+        const allCoords = state.stravaSegments.flatMap(s => s.coords);
+        if (allCoords.length >= 2 && map) {
+          try { map.fitBounds(L.latLngBounds(allCoords), { padding: [60, 60] }); } catch (e) {}
+        }
+      }
+      if (stats.activities > 0) {
+        rebuildRiddenGridIndex();
+        renderRiddenActivitiesLayer();
+        persistRiddenActivities();
+      }
+      if (stats.tiles > 0) {
+        renderStatshuntersTilesLayer();
+        persistStatshuntersTiles();
+      }
+      // Met à jour l'itinéraire actif (segments détectés, couleurs nouvelle route / déjà roulée)
+      const activeRoute = state.routes[state.activeRouteIndex];
+      if (activeRoute && (stats.segments > 0 || stats.activities > 0)) {
+        displayRouteOnMap(activeRoute, { fit: false });
+      }
+
+      const parts = [];
+      if (stats.segments > 0) parts.push(`${stats.segments} segment(s)`);
+      if (stats.activities > 0) parts.push(`${stats.activities} activité(s)`);
+      if (stats.tiles > 0) parts.push(`${stats.tiles} tuile(s)`);
+      let msg = parts.length > 0 ? `Importé : ${parts.join(', ')}` : 'Aucune trace ou segment nouveau détecté dans le fichier';
+      if (stats.duplicates > 0) msg += ` — ${stats.duplicates} déjà présent(s)`;
+      if (stats.failed > 0) msg += ` — ${stats.failed} fichier(s) illisible(s)`;
+      showToast(msg, 5000);
+    }
+
+    // -------------------------------------------------------------------------
+    // Décodeur binaire Garmin / Strava FIT (segments & parcours)
+    // Champs de position selon le type de message FIT (numéro global) :
+    //   20 record (lat=0, lon=1) · 150 segment_point (lat=1, lon=2)
+    //   32 course_point (lat=2, lon=3) · 142 segment_lap (début 3/4, fin 5/6)
+    // -------------------------------------------------------------------------
+    const FIT_POS_FIELDS = {
+      20:  { key: 'record',        lat: 0, lon: 1 },
+      150: { key: 'segment_point', lat: 1, lon: 2 },
+      32:  { key: 'course_point',  lat: 2, lon: 3 },
+      142: { key: 'lap_ends',      lat: 3, lon: 4, lat2: 5, lon2: 6 }
+    };
+    // Nom : 148 segment_id (champ 0), 31 course (champ 5), 142 segment_lap (champ 29)
+    const FIT_NAME_FIELDS = {
+      148: { field: 0, prio: 1 },
+      31:  { field: 5, prio: 2 },
+      142: { field: 29, prio: 3 }
+    };
+
+    function parseFitFileBuffer(arrayBuffer, fileName = 'Segment') {
+      const view = new DataView(arrayBuffer);
+      const total = view.byteLength;
+      if (total < 12) return null;
+
+      const sink = { segment_point: [], record: [], course_point: [], lap_ends: [], generic: [] };
+      let bestName = null;
+      let bestPrio = 99;
+      const onName = (prio, str) => {
+        if (prio < bestPrio && str) { bestName = str; bestPrio = prio; }
+      };
+
+      try {
+        // Un fichier FIT peut contenir plusieurs blocs chaînés (en-tête + données + CRC)
+        let base = 0;
+        let guard = 0;
+        while (base + 12 <= total && guard++ < 50) {
+          const headerSize = view.getUint8(base);
+          if (headerSize !== 12 && headerSize !== 14) break;
+          if (base > 0) {
+            const sig = String.fromCharCode(view.getUint8(base + 8), view.getUint8(base + 9), view.getUint8(base + 10), view.getUint8(base + 11));
+            if (sig !== '.FIT') break;
+          }
+          const dataSize = view.getUint32(base + 4, true);
+          const endOffset = Math.min(total, base + headerSize + dataSize);
+          parseFitRecords(view, base + headerSize, endOffset, sink, onName);
+          base = endOffset + 2; // CRC de fin de bloc
+        }
+      } catch (e) {
+        console.warn('[VeloTrack FIT] lecture interrompue', e);
+      }
+
+      const pick = [sink.segment_point, sink.record, sink.course_point, sink.lap_ends, sink.generic]
+        .find(arr => arr.length >= 2);
+      if (!pick) return null;
+
+      // Supprime les points consécutifs identiques
+      const coords = pick.filter((p, i) => i === 0 || p[0] !== pick[i - 1][0] || p[1] !== pick[i - 1][1]);
+      const defaultName = String(fileName).split('/').pop().replace(/\.fit$/i, '');
+      return coords.length >= 2 ? { name: bestName || defaultName, coords } : null;
+    }
+
+    function parseFitRecords(view, start, end, sink, onName) {
+      const localDefs = {};
+      let offset = start;
+
+      while (offset < end) {
+        const header = view.getUint8(offset++);
+
+        if ((header & 0x80) !== 0) {
+          // En-tête à horodatage compressé (bits 5-6 = type local)
+          const def = localDefs[(header >> 5) & 0x03];
+          if (!def) break;
+          offset = readFitDataRecord(view, offset, end, def, sink, onName);
+        } else if ((header & 0x40) !== 0) {
+          // Message de définition
+          const localType = header & 0x0f;
+          const hasDevFields = (header & 0x20) !== 0;
+          if (offset + 5 > end) break;
+          offset++; // réservé
+          const littleEndian = view.getUint8(offset++) === 0;
+          const globalMsgNum = view.getUint16(offset, littleEndian);
+          offset += 2;
+          const numFields = view.getUint8(offset++);
+          if (offset + numFields * 3 > end) break;
+          const fields = [];
+          for (let f = 0; f < numFields; f++) {
+            fields.push({
+              fNum: view.getUint8(offset),
+              fSize: view.getUint8(offset + 1),
+              fType: view.getUint8(offset + 2)
+            });
+            offset += 3;
+          }
+          // Champs « développeur » : leur taille doit être sautée dans chaque message de données
+          let devSize = 0;
+          if (hasDevFields) {
+            if (offset >= end) break;
+            const numDev = view.getUint8(offset++);
+            if (offset + numDev * 3 > end) break;
+            for (let d = 0; d < numDev; d++) {
+              devSize += view.getUint8(offset + 1);
+              offset += 3;
+            }
+          }
+          localDefs[localType] = { littleEndian, globalMsgNum, fields, devSize };
+        } else {
+          // Message de données normal
+          const def = localDefs[header & 0x0f];
+          if (!def) break;
+          offset = readFitDataRecord(view, offset, end, def, sink, onName);
+        }
+      }
+    }
+
+    function readFitDataRecord(view, offset, endOffset, def, sink, onName) {
+      const SEMI = 180 / 2147483648;
+      const pos = FIT_POS_FIELDS[def.globalMsgNum];
+      const nameCfg = FIT_NAME_FIELDS[def.globalMsgNum];
+      let lat = null, lon = null, lat2 = null, lon2 = null;
+      const sints = [];
+
+      for (const field of def.fields) {
+        if (offset + field.fSize > endOffset) return endOffset;
+        const baseType = field.fType & 0x1f;
+        if (baseType === 5 && field.fSize === 4) {
+          const val = view.getInt32(offset, def.littleEndian);
+          if (val !== 0x7fffffff) {
+            if (pos) {
+              if (field.fNum === pos.lat) lat = val;
+              else if (field.fNum === pos.lon) lon = val;
+              else if (pos.lat2 !== undefined && field.fNum === pos.lat2) lat2 = val;
+              else if (pos.lon2 !== undefined && field.fNum === pos.lon2) lon2 = val;
+            } else {
+              sints.push({ fNum: field.fNum, val });
+            }
+          }
+        } else if (baseType === 7 && nameCfg && field.fNum === nameCfg.field) {
+          let str = '';
+          for (let i = 0; i < field.fSize; i++) {
+            const ch = view.getUint8(offset + i);
+            if (ch === 0) break;
+            str += String.fromCharCode(ch);
+          }
+          try { str = decodeURIComponent(escape(str)); } catch (e) { /* octets non UTF-8 : on garde tel quel */ }
+          str = str.trim();
+          if (str.length >= 2) onName(nameCfg.prio, str);
+        }
+        offset += field.fSize;
+      }
+      if (offset + (def.devSize || 0) > endOffset) return endOffset;
+      offset += def.devSize || 0;
+
+      const toPoint = (a, b) => {
+        if (a === null || b === null) return null;
+        const la = a * SEMI, lo = b * SEMI;
+        if (Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+        if (Math.abs(la) < 0.0001 && Math.abs(lo) < 0.0001) return null;
+        return [la, lo];
+      };
+
+      if (pos) {
+        const p = toPoint(lat, lon);
+        if (p) sink[pos.key].push(p);
+        if (pos.lat2 !== undefined) {
+          const q = toPoint(lat2, lon2);
+          if (q) sink[pos.key].push(q);
+        }
+      } else if (sints.length >= 2) {
+        // Dernier recours : message inconnu contenant deux champs sint32 consécutifs plausibles
+        sints.sort((a, b) => a.fNum - b.fNum);
+        for (let i = 0; i < sints.length - 1; i++) {
+          if (sints[i + 1].fNum === sints[i].fNum + 1) {
+            const p = toPoint(sints[i].val, sints[i + 1].val);
+            if (p) { sink.generic.push(p); break; }
+          }
+        }
+      }
+      return offset;
+    }
+
+    // -------------------------------------------------------------------------
+    // Lecture GPX / KML / GeoJSON
+    // -------------------------------------------------------------------------
+    function parseGeographicText(text, context, forceSegments = false) {
+      const res = { segments: 0, activities: 0, tiles: 0, duplicates: 0 };
+      const asSegment = forceSegments || /segment/i.test(context);
+      const baseName = String(context).split('/').pop().replace(/\.[^.]+$/, '') || 'Segment';
+      const trimmed = text.trim();
+
+      const emit = (name, rawCoords) => {
+        const coords = sanitizeCoords(rawCoords);
+        if (coords.length < 2) return;
+        if (asSegment) {
+          if (addStravaSegment((name || baseName).trim(), coords)) res.segments++;
+          else res.duplicates++;
+        } else {
+          state.riddenActivities.push(coords);
+          res.activities++;
+        }
+      };
+
+      if (trimmed.startsWith('{')) {
+        let geo = null;
+        try { geo = JSON.parse(trimmed); } catch (e) { return res; }
+        const handleGeometry = (g, name) => {
+          if (!g) return;
+          if (g.type === 'LineString') {
+            emit(name, (g.coordinates || []).map(c => [c[1], c[0]]));
+          } else if (g.type === 'MultiLineString') {
+            (g.coordinates || []).forEach((line, i) => emit(i === 0 ? name : `${name} (${i + 1})`, line.map(c => [c[1], c[0]])));
+          } else if (g.type === 'GeometryCollection') {
+            (g.geometries || []).forEach(sub => handleGeometry(sub, name));
+          } else if (g.type === 'Polygon') {
+            const ring = (g.coordinates && g.coordinates[0]) || [];
+            if (ring.length >= 4) {
+              const lat = (ring[0][1] + ring[2][1]) / 2;
+              const lon = (ring[0][0] + ring[2][0]) / 2;
+              if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                const t = latLonToTileXY(lat, lon, 14);
+                const key = `${t.z}/${t.x}/${t.y}`;
+                if (!state.statshuntersTileKeys.has(key)) {
+                  state.statshuntersTileKeys.add(key);
+                  state.statshuntersTiles.push(t);
+                  res.tiles++;
+                }
+              }
+            }
+          }
+        };
+        if (geo.type === 'FeatureCollection') {
+          (geo.features || []).forEach(f => handleGeometry(f && f.geometry, (f && f.properties && f.properties.name) || baseName));
+        } else if (geo.type === 'Feature') {
+          handleGeometry(geo.geometry, (geo.properties && geo.properties.name) || baseName);
+        } else {
+          handleGeometry(geo, baseName);
+        }
+      } else if (trimmed.includes('<gpx') || trimmed.includes('<trkpt') || trimmed.includes('<rtept')) {
+        const doc = new DOMParser().parseFromString(trimmed, 'text/xml');
+        if (doc.querySelector('parsererror')) return res;
+        const readPts = (root, sel) => Array.from(root.querySelectorAll(sel))
+          .map(pt => [parseFloat(pt.getAttribute('lat')), parseFloat(pt.getAttribute('lon'))]);
+        const trks = Array.from(doc.querySelectorAll('trk'));
+        for (const trk of trks) {
+          const nameEl = trk.querySelector('name');
+          emit(nameEl ? nameEl.textContent : baseName, readPts(trk, 'trkpt'));
+        }
+        if (trks.length === 0) {
+          for (const rte of Array.from(doc.querySelectorAll('rte'))) {
+            const nameEl = rte.querySelector('name');
+            emit(nameEl ? nameEl.textContent : baseName, readPts(rte, 'rtept'));
+          }
+        }
+      } else if (trimmed.includes('<kml') || trimmed.includes('<coordinates>')) {
+        const doc = new DOMParser().parseFromString(trimmed, 'text/xml');
+        if (doc.querySelector('parsererror')) return res;
+        for (const pm of Array.from(doc.querySelectorAll('Placemark'))) {
+          const nameEl = pm.querySelector('name');
+          const name = nameEl ? nameEl.textContent : baseName;
+          const lines = Array.from(pm.querySelectorAll('LineString coordinates'));
+          lines.forEach((el, i) => emit(i === 0 ? name : `${name} (${i + 1})`, parseKmlCoordinatesString(el.textContent)));
+          if (lines.length === 0) {
+            // Format gx:Track : « lon lat alt » par élément gx:coord
+            const gx = Array.from(pm.querySelectorAll('coord')).map(el => {
+              const p = el.textContent.trim().split(/\s+/).map(parseFloat);
+              return [p[1], p[0]];
+            });
+            emit(name, gx);
+          }
+        }
+      }
+      return res;
+    }
+
+    function parseKmlCoordinatesString(str) {
+      return String(str || '').trim().split(/\s+/).map(token => {
+        const parts = token.split(',');
+        return parts.length >= 2 ? [parseFloat(parts[1]), parseFloat(parts[0])] : null;
+      }).filter(c => c && Number.isFinite(c[0]) && Number.isFinite(c[1]));
+    }
+
+    // =========================================================================
+    // SEGMENTS STRAVA (AFFICHAGE INDÉPENDANT + DÉTECTION SUR PARCOURS)
+    // =========================================================================
+    function addStravaSegment(name, rawCoords) {
+      const coords = sanitizeCoords(rawCoords);
+      if (coords.length < 2) return false;
+      const first = coords[0], last = coords[coords.length - 1];
+      const label = name || 'Segment Strava';
+      const exists = state.stravaSegments.some(s =>
+        s.name === label && s.coords.length === coords.length &&
+        s.coords[0][0] === first[0] && s.coords[0][1] === first[1] &&
+        s.coords[s.coords.length - 1][0] === last[0] && s.coords[s.coords.length - 1][1] === last[1]);
+      if (exists) return false;
+      state.stravaSegments.push({
+        id: 'seg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name: label,
+        coords,
+        distKm: computePathDistanceKm(coords)
+      });
+      return true;
+    }
+
+    // Index spatial d'un itinéraire : points densifiés tous les ~12 m, rangés par cellule de grille
+    function buildRouteSpatialIndex(routeCoords) {
+      const index = new Map();
+      let order = 0;
+      const add = (lat, lon) => {
+        const k = coordToGridKey(lat, lon);
+        let arr = index.get(k);
+        if (!arr) { arr = []; index.set(k, arr); }
+        arr.push([lat, lon, order++]);
+      };
+      for (let i = 0; i < routeCoords.length; i++) {
+        const b = routeCoords[i];
+        if (i > 0) {
+          const a = routeCoords[i - 1];
+          const dM = haversineKm(a, b) * 1000;
+          if (dM > 12 && dM < 5000) {
+            const steps = Math.ceil(dM / 12);
+            for (let s = 1; s < steps; s++) {
+              const t = s / steps;
+              add(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+            }
+          }
+        }
+        add(b[0], b[1]);
+      }
+      return index;
+    }
+
+    // Rangs (ordre le long de l'itinéraire) des points du parcours situés à moins de maxM mètres
+    function nearRouteOrders(index, lat, lon, maxM) {
+      const la = Math.round(lat * 2500), lo = Math.round(lon * 2500);
+      const out = [];
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const arr = index.get(`${la + dy}_${lo + dx}`);
+          if (!arr) continue;
+          for (const p of arr) {
+            if (haversineKm([lat, lon], [p[0], p[1]]) * 1000 <= maxM) out.push(p[2]);
+          }
+        }
+      }
+      return out;
+    }
+
+    function detectStravaSegmentsAlongRoute(routeCoords) {
+      if (!state.stravaSegments.length || !routeCoords || routeCoords.length < 2) return [];
+      const index = buildRouteSpatialIndex(routeCoords);
+      return state.stravaSegments.filter(seg => {
+        const c = seg.coords;
+        if (!c || c.length < 2) return false;
+        // 1) la grande majorité du segment doit longer l'itinéraire (≤ 30 m)
+        const step = Math.max(1, Math.floor(c.length / 40));
+        let hits = 0, samples = 0;
+        for (let i = 0; i < c.length; i += step) {
+          samples++;
+          if (nearRouteOrders(index, c[i][0], c[i][1], 30).length > 0) hits++;
+        }
+        if (samples === 0 || hits / samples < 0.8) return false;
+        // 2) départ et arrivée doivent être sur l'itinéraire, et dans le bon sens
+        const starts = nearRouteOrders(index, c[0][0], c[0][1], 40);
+        const ends = nearRouteOrders(index, c[c.length - 1][0], c[c.length - 1][1], 40);
+        if (!starts.length || !ends.length) return false;
+        const minStart = Math.min(...starts);
+        return ends.some(e => e > minStart);
+      });
+    }
+
+    function renderStravaSegmentsLayer() {
+      if (!segmentsLayerGroup) return;
+      segmentsLayerGroup.clearLayers();
+      const badge = document.getElementById('segments-vis-label');
+      if (badge) badge.textContent = `Segments (${state.stravaSegments.length})`;
+      if (!state.showStravaSegments) return;
+
+      // En mode traceur manuel, les segments ne captent pas les clics (sinon impossible de poser un point dessus)
+      const interactive = !state.isDrawingRoute;
+      const dot = (bg, txt) => L.divIcon({
+        className: 'wind-marker-icon',
+        html: `<div class="w-4 h-4 rounded-full ${bg} border border-white shadow flex items-center justify-center text-white text-[8px] font-black">${txt}</div>`,
+        iconSize: [16, 16],
+        iconAnchor: [8, 8]
+      });
+
+      state.stravaSegments.forEach(seg => {
+        if (!seg.coords || seg.coords.length < 2) return;
+        const popup = `<strong>🏁 ${escapeHtml(seg.name)}</strong><br/>Distance : ${Number(seg.distKm || 0).toFixed(2)} km`;
+        L.polyline(seg.coords, { color: '#ffffff', weight: 6, opacity: 0.85, interactive: false }).addTo(segmentsLayerGroup);
+        const line = L.polyline(seg.coords, {
+          color: '#fc5200', weight: 4, dashArray: '6, 6', opacity: 0.95,
+          interactive, bubblingMouseEvents: false
+        });
+        if (interactive) line.bindPopup(popup);
+        line.addTo(segmentsLayerGroup);
+
+        const startMarker = L.marker(seg.coords[0], { icon: dot('bg-[#fc5200]', 'S'), interactive, keyboard: false });
+        const endMarker = L.marker(seg.coords[seg.coords.length - 1], { icon: dot('bg-slate-800', 'F'), interactive, keyboard: false });
+        if (interactive) { startMarker.bindPopup(popup); endMarker.bindPopup(popup); }
+        startMarker.addTo(segmentsLayerGroup);
+        endMarker.addTo(segmentsLayerGroup);
+      });
+    }
+
+    function toggleStravaSegmentsLayer() {
+      state.showStravaSegments = !state.showStravaSegments;
+      renderStravaSegmentsLayer();
+      showToast(state.showStravaSegments ? 'Segments Strava affichés' : 'Segments Strava masqués');
+    }
+
+    function clearStravaSegments() {
+      state.stravaSegments = [];
+      renderStravaSegmentsLayer();
+      persistStravaSegments();
+      showToast('Segments Strava effacés');
+    }
+
+    function persistStravaSegments() {
+      safeSetItem('velotrack_segments_v1', JSON.stringify(state.stravaSegments), 'les segments');
+    }
+
+    // =========================================================================
+    // TRACES DÉJÀ ROULÉES & TUILES STATSHUNTERS
+    // =========================================================================
+    function rebuildRiddenGridIndex() {
+      state.riddenGridIndex.clear();
+      for (const act of state.riddenActivities) {
+        for (const c of act) state.riddenGridIndex.add(coordToGridKey(c[0], c[1]));
+      }
+    }
+
+    function renderRiddenActivitiesLayer() {
+      if (!riddenLayerGroup) return;
+      riddenLayerGroup.clearLayers();
+      const lbl = document.getElementById('ridden-vis-label');
+      const labels = { thin: 'Traces : Fin', bold: 'Traces : Épais', hidden: 'Traces : Masquées' };
+      if (lbl) lbl.textContent = labels[state.riddenVisibilityMode] || 'Traces : Fin';
+      if (state.riddenVisibilityMode === 'hidden') return;
+      const weight = state.riddenVisibilityMode === 'bold' ? 4 : 2;
+      for (const act of state.riddenActivities) {
+        L.polyline(act, { color: '#7c3aed', weight, opacity: 0.45, interactive: false }).addTo(riddenLayerGroup);
+      }
+    }
+
+    function cycleRiddenVisibility() {
+      const order = ['thin', 'bold', 'hidden'];
+      state.riddenVisibilityMode = order[(order.indexOf(state.riddenVisibilityMode) + 1) % order.length];
+      renderRiddenActivitiesLayer();
+    }
+
+    function clearRiddenActivities() {
+      state.riddenActivities = [];
+      state.riddenGridIndex.clear();
+      renderRiddenActivitiesLayer();
+      persistRiddenActivities();
+      showToast('Traces déjà roulées effacées');
+    }
+
+    function persistRiddenActivities() {
+      safeSetItem('velotrack_ridden_v1', JSON.stringify(state.riddenActivities), 'les traces');
+    }
+
+    function renderStatshuntersTilesLayer() {
+      if (!tilesLayerGroup) return;
+      tilesLayerGroup.clearLayers();
+      const badge = document.getElementById('tiles-count-badge');
+      if (badge) badge.textContent = `Tuiles Statshunters : ${state.showTiles ? 'Affichées' : 'Masquées'} (${state.statshuntersTiles.length})`;
+      if (!state.showTiles) return;
+      for (const t of state.statshuntersTiles) {
+        L.rectangle(tileXYToBounds(t.x, t.y, t.z || 14), {
+          color: '#db2777',
+          weight: 1,
+          fillColor: '#ec4899',
+          fillOpacity: 0.12,
+          interactive: false
+        }).addTo(tilesLayerGroup);
+      }
+    }
+
+    function toggleTilesLayer() {
+      state.showTiles = !state.showTiles;
+      renderStatshuntersTilesLayer();
+    }
+
+    function clearStatshuntersTiles() {
+      state.statshuntersTiles = [];
+      state.statshuntersTileKeys.clear();
+      renderStatshuntersTilesLayer();
+      persistStatshuntersTiles();
+      showToast('Tuiles Statshunters effacées');
+    }
+
+    function persistStatshuntersTiles() {
+      safeSetItem('velotrack_tiles_v1', JSON.stringify(state.statshuntersTiles), 'les tuiles');
+    }
+
+    function loadPersistedData() {
+      // Chaque lecture est indépendante : une donnée corrompue n'empêche plus de charger les autres
+      const readJson = (key) => {
+        try {
+          const v = JSON.parse(localStorage.getItem(key) || '[]');
+          return Array.isArray(v) ? v : [];
+        } catch (e) { return []; }
+      };
+
+      state.savedRoutes = readJson('velotrack_saved_routes_v1').filter(r => r && Array.isArray(r.coords) && r.coords.length >= 2);
+      updateSavedRoutesBadge();
+
+      state.stravaSegments = readJson('velotrack_segments_v1').map(seg => {
+        const coords = sanitizeCoords(seg && seg.coords);
+        if (coords.length < 2) return null;
+        return {
+          id: (seg && seg.id) || 'seg_' + Math.random().toString(36).slice(2, 8),
+          name: (seg && seg.name) || 'Segment Strava',
+          coords,
+          distKm: computePathDistanceKm(coords)
+        };
+      }).filter(Boolean);
+      renderStravaSegmentsLayer();
+
+      state.riddenActivities = readJson('velotrack_ridden_v1').map(sanitizeCoords).filter(a => a.length >= 2);
+      rebuildRiddenGridIndex();
+      renderRiddenActivitiesLayer();
+
+      state.statshuntersTiles = readJson('velotrack_tiles_v1').filter(t => t && Number.isFinite(t.x) && Number.isFinite(t.y));
+      state.statshuntersTileKeys.clear();
+      state.statshuntersTiles.forEach(t => state.statshuntersTileKeys.add(`${t.z || 14}/${t.x}/${t.y}`));
+      renderStatshuntersTilesLayer();
+    }
+
+    // =========================================================================
+    // DÉMARRAGE
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      initMap();
+      setupRouteCardSwipeGestures();
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    });
+    window.addEventListener('load', () => {
+      if (map) map.invalidateSize();
+    });
+  </script>
+</body>
+</html>
