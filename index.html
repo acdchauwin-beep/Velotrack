@@ -177,6 +177,11 @@
       <i data-lucide="flag" class="w-4 h-4 text-[#fc5200] shrink-0"></i>
       <span>Importer des segments (FIT, GPX, KML, ZIP)</span>
     </button>
+    <button id="btn-streetview" type="button" onclick="toggleStreetViewMode(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="camera" class="w-4 h-4 text-sky-600 shrink-0"></i>
+      <span id="btn-streetview-label">Street View sur le parcours</span>
+    </button>
 
     <button id="btn-tiles-visibility" onclick="toggleTilesLayer(); closeMoreMenu();"
       class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left">
@@ -592,7 +597,8 @@
       builderCoords: [],
       basemapMode: 'osmfr',
       routeCardCustomPos: null,
-      importAsSegments: false
+      importAsSegments: false,
+      streetViewMode: false
     };
 
     let map = null;
@@ -795,7 +801,9 @@
 
       map.on('click', (e) => {
         closeMoreMenu();
-        if (state.isDrawingRoute) {
+        if (state.streetViewMode && !state.isDrawingRoute) {
+          handleStreetViewClick(e.latlng);
+        } else if (state.isDrawingRoute) {
           addManualWaypoint([e.latlng.lat, e.latlng.lng]);
         } else {
           setCustomLoopOriginPoint([e.latlng.lat, e.latlng.lng]);
@@ -809,6 +817,163 @@
       setTimeout(() => map && map.invalidateSize(), 300);
       window.addEventListener('resize', () => map && map.invalidateSize());
       window.addEventListener('orientationchange', () => setTimeout(() => map && map.invalidateSize(), 250));
+    }
+
+    // =========================================================================
+    // STREET VIEW SUR LE PARCOURS
+    // =========================================================================
+    const SV_STEP_M = 40;          // un point de vue tous les ~40 m le long du parcours
+    let svLayerGroup = null;
+    let svPath = [];               // points échantillonnés {lat, lon, km}
+    let svPathSource = null;       // coordonnées de l'itinéraire dont svPath est issu
+    let svIndex = 0;
+    let svFrameTimer = null;
+
+    function buildStreetViewPath(coords) {
+      const path = [{ lat: coords[0][0], lon: coords[0][1], km: 0 }];
+      let carry = 0, total = 0;
+      for (let i = 1; i < coords.length; i++) {
+        const a = coords[i - 1], b = coords[i];
+        const d = haversineKm(a, b) * 1000;
+        if (!(d > 0)) continue;
+        let pos = SV_STEP_M - carry;
+        while (pos <= d) {
+          const t = pos / d;
+          path.push({ lat: a[0] + (b[0] - a[0]) * t, lon: a[1] + (b[1] - a[1]) * t, km: (total + pos) / 1000 });
+          pos += SV_STEP_M;
+        }
+        carry = d - (pos - SV_STEP_M);
+        total += d;
+      }
+      const last = coords[coords.length - 1];
+      const lp = path[path.length - 1];
+      if (haversineKm([lp.lat, lp.lon], last) * 1000 > 10) path.push({ lat: last[0], lon: last[1], km: total / 1000 });
+      return path;
+    }
+
+    function svHeading(i) {
+      const p = svPath[i];
+      if (i < svPath.length - 1) {
+        const q = svPath[i + 1];
+        return bearingDeg([p.lat, p.lon], [q.lat, q.lon]);
+      }
+      if (i > 0) {
+        const r = svPath[i - 1];
+        return bearingDeg([r.lat, r.lon], [p.lat, p.lon]);
+      }
+      return 0;
+    }
+
+    function updateStreetViewUi() {
+      const on = !!state.streetViewMode;
+      const chip = document.getElementById('sv-chip');
+      if (chip) { chip.classList.toggle('hidden', !on); chip.classList.toggle('flex', on); }
+      const label = document.getElementById('btn-streetview-label');
+      if (label) label.textContent = on ? 'Quitter Street View' : 'Street View sur le parcours';
+      const mapEl = document.getElementById('map');
+      if (mapEl) mapEl.style.cursor = on ? 'crosshair' : '';
+    }
+
+    function toggleStreetViewMode() {
+      if (state.streetViewMode) {
+        state.streetViewMode = false;
+        closeStreetViewPanel();
+        updateStreetViewUi();
+        return;
+      }
+      if (state.isDrawingRoute) { showToast('Quittez d\'abord le traceur manuel'); return; }
+      const route = state.routes[state.activeRouteIndex];
+      if (!route || !route.coords || route.coords.length < 2) {
+        showToast('Affichez d\'abord un itinéraire sur la carte');
+        return;
+      }
+      state.streetViewMode = true;
+      updateStreetViewUi();
+      showToast('Touchez un point du parcours pour voir le chemin');
+    }
+
+    function handleStreetViewClick(latlng) {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route || !route.coords || route.coords.length < 2) { showToast('Aucun itinéraire affiché'); return; }
+      if (svPathSource !== route.coords) {
+        svPath = buildStreetViewPath(route.coords);
+        svPathSource = route.coords;
+      }
+      const here = [latlng.lat, latlng.lng];
+      let best = 0, bestD = Infinity;
+      for (let i = 0; i < svPath.length; i++) {
+        const d = haversineKm(here, [svPath[i].lat, svPath[i].lon]);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      // tolérance ≈ 30 pixels à l'écran (au moins 60 m)
+      const metersPerPx = 156543.03 * Math.cos(latlng.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+      if (bestD * 1000 > Math.max(60, 30 * metersPerPx)) {
+        showToast('Touchez plus près du tracé');
+        return;
+      }
+      showStreetViewAt(best, { frame: true, recenter: true, immediate: true });
+    }
+
+    function showStreetViewAt(i, opts = {}) {
+      if (!svPath.length) return;
+      svIndex = Math.max(0, Math.min(svPath.length - 1, Math.round(Number(i) || 0)));
+      const p = svPath[svIndex];
+      const h = Math.round(svHeading(svIndex));
+      const totalKm = svPath[svPath.length - 1].km;
+
+      if (!svLayerGroup) svLayerGroup = L.layerGroup().addTo(map);
+      svLayerGroup.clearLayers();
+      L.marker([p.lat, p.lon], {
+        icon: L.divIcon({
+          className: 'wind-marker-icon',
+          html: `<div style="width:28px;height:28px;transform:rotate(${h}deg)" class="rounded-full bg-sky-600 border-2 border-white shadow-lg flex items-center justify-center text-white text-sm font-black leading-none">↑</div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14]
+        }),
+        interactive: false, keyboard: false, zIndexOffset: 1000
+      }).addTo(svLayerGroup);
+
+      const panel = document.getElementById('sv-panel');
+      panel.classList.remove('hidden');
+      document.getElementById('sv-title').textContent = `📷 km ${p.km.toFixed(1)} sur ${totalKm.toFixed(1)} · cap ${degToCompassFr(h)} (${h}°)`;
+      const range = document.getElementById('sv-range');
+      range.max = String(svPath.length - 1);
+      range.value = String(svIndex);
+
+      const lat = p.lat.toFixed(6), lon = p.lon.toFixed(6);
+      document.getElementById('sv-open').href =
+        `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat}%2C${lon}&heading=${h}&pitch=0&fov=90`;
+
+      if (opts.frame) {
+        const frame = document.getElementById('sv-frame');
+        const src = `https://maps.google.com/maps?q=&layer=c&cbll=${lat},${lon}&cbp=12,${h},0,0,0&output=svembed`;
+        clearTimeout(svFrameTimer);
+        if (opts.immediate) frame.src = src;
+        else svFrameTimer = setTimeout(() => { frame.src = src; }, 250);
+      }
+
+      if (opts.recenter && map) {
+        // place le point dans la partie haute de l'écran, au-dessus du panneau
+        const z = Math.max(map.getZoom(), 15);
+        const pt = map.project([p.lat, p.lon], z).add([0, (panel.offsetHeight || 340) / 2]);
+        map.setView(map.unproject(pt, z), z, { animate: true });
+      }
+    }
+
+    function stepStreetView(delta) {
+      if (!svPath.length) return;
+      showStreetViewAt(svIndex + delta, { frame: true, recenter: true });
+    }
+    function previewStreetViewIndex(v) { showStreetViewAt(v, { frame: false, recenter: false }); }
+    function commitStreetViewIndex(v) { showStreetViewAt(v, { frame: true, recenter: true }); }
+
+    function closeStreetViewPanel() {
+      clearTimeout(svFrameTimer);
+      const panel = document.getElementById('sv-panel');
+      if (panel) panel.classList.add('hidden');
+      const frame = document.getElementById('sv-frame');
+      if (frame) frame.src = 'about:blank';
+      if (svLayerGroup) svLayerGroup.clearLayers();
     }
 
     // =========================================================================
@@ -2377,5 +2542,28 @@
       if (map) map.invalidateSize();
     });
   </script>
+
+  <!-- STREET VIEW : bandeau d'état + panneau du bas -->
+  <div id="sv-chip" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-[55] bg-sky-600 text-white text-xs font-bold rounded-full shadow-lg pl-4 pr-2 py-2 items-center gap-2">
+    <span>📷 Touchez un point du parcours</span>
+    <button type="button" onclick="toggleStreetViewMode()" class="w-6 h-6 rounded-full bg-white/20 hover:bg-white/30 font-black leading-none">✕</button>
+  </div>
+  <div id="sv-panel" class="hidden fixed inset-x-0 bottom-0 z-[70] max-w-xl mx-auto bg-white rounded-t-2xl shadow-2xl border-t border-slate-200 p-3">
+    <div class="flex items-center justify-between mb-2">
+      <div id="sv-title" class="text-xs font-extrabold text-slate-900 truncate pr-2"></div>
+      <button type="button" onclick="closeStreetViewPanel()" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-black leading-none shrink-0">✕</button>
+    </div>
+    <div class="relative w-full bg-slate-100 rounded-xl overflow-hidden" style="height:210px">
+      <div class="absolute inset-0 flex items-center justify-center text-[11px] text-slate-500 text-center px-6">Chargement de Street View…<br />Si rien n'apparaît, utilisez le bouton orange ci-dessous.</div>
+      <iframe id="sv-frame" title="Street View" class="relative w-full h-full border-0" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
+    </div>
+    <div class="flex items-center gap-2 mt-2">
+      <button type="button" onclick="stepStreetView(-1)" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-black">◀</button>
+      <input id="sv-range" type="range" min="0" max="0" value="0" class="flex-1" oninput="previewStreetViewIndex(this.value)" onchange="commitStreetViewIndex(this.value)" />
+      <button type="button" onclick="stepStreetView(1)" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-black">▶</button>
+    </div>
+    <a id="sv-open" href="#" target="_blank" rel="noopener"
+      class="mt-2 flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-[#fc5200] text-white text-xs font-extrabold">Ouvrir dans Google Maps (Street View)</a>
+  </div>
 </body>
 </html>
