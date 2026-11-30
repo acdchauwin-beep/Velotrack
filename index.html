@@ -99,8 +99,8 @@
       <div class="flex items-center gap-1.5">
         <button id="wind-pill" onclick="refreshWindFromCurrentCenter()" title="Actualiser vent et risque de pluie"
           class="flex items-center gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-2xl px-3 py-2 text-left hover:bg-slate-50 transition">
-          <div id="wind-arrow-badge" class="w-7 h-7 rounded-full bg-sky-100 text-sky-700 flex items-center justify-center transition-transform duration-300">
-            <i data-lucide="navigation" class="w-3.5 h-3.5"></i>
+          <div id="wind-arrow-badge" class="w-9 h-9 rounded-full bg-sky-600 text-white flex items-center justify-center transition-transform duration-300 shadow">
+            <i data-lucide="navigation" class="w-5 h-5"></i>
           </div>
           <div class="leading-tight">
             <div class="flex items-center gap-1.5">
@@ -145,14 +145,14 @@
       <button id="btn-ridden-visibility" onclick="cycleRiddenVisibility()"
         class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
         <i data-lucide="eye" class="w-3.5 h-3.5 text-violet-600"></i>
-        <span id="ridden-vis-label">Traces : Fin</span>
+        <span id="ridden-vis-label">Traces : Masquées</span>
       </button>
 
       <!-- Toggle visibilité Segments Strava -->
       <button id="btn-segments-visibility" type="button" onclick="toggleStravaSegmentsLayer()"
         class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
         <i data-lucide="flag" class="w-3.5 h-3.5 text-[#fc5200]"></i>
-        <span id="segments-vis-label">Segments (0)</span>
+        <span id="segments-vis-label">Segments : Masqués (0)</span>
       </button>
 
       <!-- Position GPS -->
@@ -586,9 +586,9 @@
       activeRouteIndex: -1,
       riddenActivities: [],
       riddenGridIndex: new Set(),
-      riddenVisibilityMode: 'thin',
+      riddenVisibilityMode: 'hidden',
       stravaSegments: [],
-      showStravaSegments: true,
+      showStravaSegments: false,
       statshuntersTiles: [],
       statshuntersTileKeys: new Set(),
       showTiles: true,
@@ -997,7 +997,7 @@
         };
         updateWeatherUi();
         if (state.activeRouteIndex >= 0 && state.routes[state.activeRouteIndex]) {
-          renderRouteCard(state.routes[state.activeRouteIndex]);
+          displayRouteOnMap(state.routes[state.activeRouteIndex], { fit: false });
         }
       } catch (e) {
         updateWeatherUi();
@@ -1010,7 +1010,7 @@
       const arrowEl = document.getElementById('wind-arrow-badge');
       const rainEl = document.getElementById('rain-pill-badge');
       if (speedEl) speedEl.textContent = `${currentWeather.windSpeedKmh} km/h`;
-      if (dirEl) dirEl.textContent = `Vent ${currentWeather.windDirLabel} (${currentWeather.windFromDeg}°)`;
+      if (dirEl) dirEl.textContent = `Vent ${currentWeather.windDirLabel} → vers ${degToCompassFr((currentWeather.windFromDeg + 180) % 360)}`;
       if (arrowEl) arrowEl.style.transform = `rotate(${(currentWeather.windFromDeg + 180 - 45 + 360) % 360}deg)`;
       if (rainEl) {
         rainEl.textContent = `💧 ${currentWeather.rainProbMax}%`;
@@ -1362,6 +1362,63 @@
       };
     }
 
+    // Effet du vent sur un cap de marche : dos (≤ 55° du vent), face (≥ 125°), sinon côté. Vent < 6 km/h : calme.
+    function windEffectForBearing(brng) {
+      if (currentWeather.windSpeedKmh < 6) return { key: 'calme', color: '#64748b', label: 'Calme' };
+      const windToDeg = (currentWeather.windFromDeg + 180) % 360;
+      const diff = Math.abs(((brng - windToDeg + 540) % 360) - 180);
+      if (diff <= 55) return { key: 'dos', color: '#10b981', label: 'Dos' };
+      if (diff >= 125) return { key: 'face', color: '#e11d48', label: 'Face' };
+      return { key: 'cote', color: '#0284c7', label: 'Côté' };
+    }
+
+    // Petites flèches régulières (tous les 250–600 m) + grosses pastilles avec texte (≈ 10 par parcours)
+    function renderRouteWindMarkers(coords) {
+      if (!routeLayerGroup || !coords || coords.length < 2) return;
+      const cum = [0];
+      for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + haversineKm(coords[i - 1], coords[i]));
+      const totalKm = cum[cum.length - 1];
+      if (!(totalKm > 0.2)) return;
+
+      const locate = (km) => {
+        const k = Math.max(0, Math.min(totalKm, km));
+        let lo = 0, hi = cum.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < k) lo = mid + 1; else hi = mid; }
+        const i = Math.max(1, lo);
+        const seg = (cum[i] - cum[i - 1]) || 1e-9;
+        const t = Math.max(0, Math.min(1, (k - cum[i - 1]) / seg));
+        return [coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t, coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t];
+      };
+
+      const smallEvery = Math.max(0.25, Math.min(0.6, totalKm / 40));
+      const ratio = Math.max(2, Math.round((totalKm / 10) / smallEvery));
+      for (let j = 1; j * smallEvery < totalKm - 0.1; j++) {
+        const km = j * smallEvery;
+        const pos = locate(km);
+        const ahead = locate(Math.min(totalKm, km + 0.08));
+        if (pos[0] === ahead[0] && pos[1] === ahead[1]) continue;
+        const brng = bearingDeg(pos, ahead);
+        const fx = windEffectForBearing(brng);
+        let icon;
+        if (j % ratio === 0) {
+          icon = L.divIcon({
+            className: 'wind-marker-icon',
+            html: `<div style="display:flex;align-items:center;height:28px;"><div style="width:28px;height:28px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border-2 border-white shadow-lg flex items-center justify-center text-white text-base font-black leading-none shrink-0">↑</div><span style="background:${fx.color}" class="ml-1 px-1.5 py-0.5 rounded-full text-white text-[10px] font-extrabold border border-white shadow whitespace-nowrap">${fx.label}</span></div>`,
+            iconSize: [74, 28],
+            iconAnchor: [14, 14]
+          });
+        } else {
+          icon = L.divIcon({
+            className: 'wind-marker-icon',
+            html: `<div style="width:16px;height:16px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border border-white shadow flex items-center justify-center text-white text-[10px] font-black leading-none">↑</div>`,
+            iconSize: [16, 16],
+            iconAnchor: [8, 8]
+          });
+        }
+        L.marker(pos, { icon, interactive: false, keyboard: false, zIndexOffset: j % ratio === 0 ? 500 : 0 }).addTo(routeLayerGroup);
+      }
+    }
+
     function displayRouteOnMap(route, opts = {}) {
       if (!route || !map || !routeLayerGroup) return;
       routeLayerGroup.clearLayers();
@@ -1393,21 +1450,8 @@
         L.polyline(chunk, { color: chunkRidden ? '#f59e0b' : '#10b981', weight: 5, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
       }
 
-      // Flèches directionnelles & vent
-      const step = Math.max(8, Math.floor(coords.length / 12));
-      const windToDeg = (currentWeather.windFromDeg + 180) % 360;
-      for (let i = step; i < coords.length - 1; i += step) {
-        const brng = bearingDeg(coords[i], coords[i + 1]);
-        const diff = Math.abs(((brng - windToDeg + 540) % 360) - 180);
-        const bg = diff <= 55 ? '#10b981' : diff >= 125 ? '#e11d48' : '#0284c7';
-        const icon = L.divIcon({
-          className: 'wind-marker-icon',
-          html: `<div style="transform: rotate(${brng}deg); background:${bg};" class="w-4 h-4 rounded-full border border-white shadow flex items-center justify-center text-white text-[9px] font-black">↑</div>`,
-          iconSize: [16, 16],
-          iconAnchor: [8, 8]
-        });
-        L.marker(coords[i], { icon, interactive: false }).addTo(routeLayerGroup);
-      }
+      // Vent : flèches de sens de marche, colorées selon l'effet du vent (dos / côté / face)
+      renderRouteWindMarkers(coords);
 
       // Segments Strava empruntés sur ce parcours
       (route.matchedSegments || []).forEach(seg => {
@@ -1976,6 +2020,7 @@
         }
       }
       if (stats.activities > 0) {
+        if (state.riddenVisibilityMode === 'hidden') state.riddenVisibilityMode = 'thin'; // l'import les rend visibles
         rebuildRiddenGridIndex();
         renderRiddenActivitiesLayer();
         persistRiddenActivities();
@@ -2373,7 +2418,7 @@
       if (!segmentsLayerGroup) return;
       segmentsLayerGroup.clearLayers();
       const badge = document.getElementById('segments-vis-label');
-      if (badge) badge.textContent = `Segments (${state.stravaSegments.length})`;
+      if (badge) badge.textContent = `Segments : ${state.showStravaSegments ? 'Affichés' : 'Masqués'} (${state.stravaSegments.length})`;
       if (!state.showStravaSegments) return;
 
       // En mode traceur manuel, les segments ne captent pas les clics (sinon impossible de poser un point dessus)
@@ -2544,7 +2589,7 @@
   </script>
 
   <!-- STREET VIEW : bandeau d'état + panneau du bas -->
-  <div id="sv-chip" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-[55] bg-sky-600 text-white text-xs font-bold rounded-full shadow-lg pl-4 pr-2 py-2 items-center gap-2">
+  <div id="sv-chip" class="hidden fixed top-[7.5rem] left-1/2 -translate-x-1/2 z-[55] bg-sky-600 text-white text-xs font-bold rounded-full shadow-lg pl-4 pr-2 py-2 items-center gap-2">
     <span>📷 Touchez un point du parcours</span>
     <button type="button" onclick="toggleStreetViewMode()" class="w-6 h-6 rounded-full bg-white/20 hover:bg-white/30 font-black leading-none">✕</button>
   </div>
