@@ -1720,10 +1720,57 @@
       showToast('Itinéraire supprimé');
     }
 
+    // Simplification Douglas-Peucker (tolérance en mètres) : Valhalla fournit des dizaines de milliers de points,
+    // trop pour l'import de parcours Garmin Connect. 1,5 à ~10 m d'écart au maximum : invisible à vélo.
+    function simplifyPathMeters(coords, epsM) {
+      const n = coords.length;
+      if (n < 3) return coords.slice();
+      const kx = 111320 * Math.cos(coords[0][0] * Math.PI / 180), ky = 110540;
+      const X = coords.map(c => c[1] * kx), Y = coords.map(c => c[0] * ky);
+      const keep = new Uint8Array(n);
+      keep[0] = 1; keep[n - 1] = 1;
+      const stack = [[0, n - 1]];
+      while (stack.length) {
+        const [a, b] = stack.pop();
+        const dx = X[b] - X[a], dy = Y[b] - Y[a], len2 = dx * dx + dy * dy;
+        let maxD = 0, idx = -1;
+        for (let i = a + 1; i < b; i++) {
+          let d;
+          if (len2 === 0) {
+            d = Math.hypot(X[i] - X[a], Y[i] - Y[a]);
+          } else {
+            const t = Math.max(0, Math.min(1, ((X[i] - X[a]) * dx + (Y[i] - Y[a]) * dy) / len2));
+            d = Math.hypot(X[i] - (X[a] + t * dx), Y[i] - (Y[a] + t * dy));
+          }
+          if (d > maxD) { maxD = d; idx = i; }
+        }
+        if (maxD > epsM && idx > 0) { keep[idx] = 1; stack.push([a, idx], [idx, b]); }
+      }
+      return coords.filter((_, i) => keep[i] === 1);
+    }
+
+    function simplifyForGpx(coords, maxPts = 3000) {
+      let out = coords, eps = 1.5;
+      for (let k = 0; k < 10 && out.length > maxPts; k++) {
+        out = simplifyPathMeters(coords, eps);
+        eps *= 1.8;
+      }
+      return out;
+    }
+
+    // GPX 1.1 conforme (espace de noms obligatoire pour Garmin Connect)
     function buildRouteGpx(route) {
-      const trkpts = route.coords.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
-      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloTrack">\n  <trk>\n    <name>${escapeHtml(route.name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
-      const filename = `${route.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
+      const name = escapeHtml(route.name || 'Itinéraire VeloTrack');
+      const pts = simplifyForGpx(route.coords);
+      const trkpts = pts.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<gpx version="1.1" creator="VeloTrack" xmlns="http://www.topografix.com/GPX/1/1" ` +
+        `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
+        `xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n` +
+        `  <metadata>\n    <name>${name}</name>\n    <time>${new Date().toISOString()}</time>\n  </metadata>\n` +
+        `  <trk>\n    <name>${name}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>\n`;
+      const base = String(route.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '');
+      const filename = `${base || 'itineraire_velotrack'}.gpx`;
       return { gpx, filename };
     }
 
@@ -1746,7 +1793,7 @@
       if (!route) return;
       const { gpx, filename } = buildRouteGpx(route);
       if (navigator.share && navigator.canShare) {
-        for (const type of ['application/gpx+xml', 'text/xml', 'text/plain']) {
+        for (const type of ['application/gpx+xml', 'text/xml']) { // pas de text/plain : certaines applis y ajoutent « .txt »
           try {
             const file = new File([gpx], filename, { type });
             if (!navigator.canShare({ files: [file] })) continue;
