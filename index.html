@@ -516,6 +516,10 @@
           class="flex-1 py-2 px-2.5 rounded-xl bg-[#fc5200] hover:bg-orange-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition">
           <i data-lucide="download" class="w-3.5 h-3.5"></i> GPX
         </button>
+        <button onclick="shareActiveRouteGpx()"
+          class="py-2 px-2.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-extrabold flex items-center justify-center shadow-sm transition" title="Partager le GPX (Garmin Connect, e-mail…)">
+          <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+        </button>
         <button onclick="cleanActiveRouteOutAndBacks()"
           class="py-2 px-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-extrabold flex items-center gap-1 transition" title="Nettoyer les tronçons en aller-retour">
           <i data-lucide="scissors" class="w-3.5 h-3.5"></i>
@@ -1716,17 +1720,45 @@
       showToast('Itinéraire supprimé');
     }
 
+    function buildRouteGpx(route) {
+      const trkpts = route.coords.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloTrack">\n  <trk>\n    <name>${escapeHtml(route.name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
+      const filename = `${route.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
+      return { gpx, filename };
+    }
+
     function exportActiveRouteGpx() {
       const route = state.routes[state.activeRouteIndex];
       if (!route) return;
-      const trkpts = route.coords.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
-      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloTrack">\n  <trk>\n    <name>${escapeHtml(route.name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
+      const { gpx, filename } = buildRouteGpx(route);
       const blob = new Blob([gpx], { type: 'application/gpx+xml' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `${route.name.replace(/[^a-z0-9_-]/gi, '_')}.gpx`;
+      a.download = filename;
       a.click();
       showToast('Fichier GPX exporté');
+    }
+
+    // Partage du GPX via la fenêtre de partage du téléphone (Garmin Connect, e-mail, Drive…).
+    // Si le téléphone ou le navigateur ne le permet pas, le fichier est simplement téléchargé.
+    async function shareActiveRouteGpx() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const { gpx, filename } = buildRouteGpx(route);
+      if (navigator.share && navigator.canShare) {
+        for (const type of ['application/gpx+xml', 'text/xml', 'text/plain']) {
+          try {
+            const file = new File([gpx], filename, { type });
+            if (!navigator.canShare({ files: [file] })) continue;
+            await navigator.share({ files: [file], title: route.name });
+            return;
+          } catch (e) {
+            if (e && e.name === 'AbortError') return; // l'utilisateur a fermé la fenêtre de partage
+          }
+        }
+      }
+      exportActiveRouteGpx();
+      showToast('Partage indisponible ici : GPX téléchargé à la place');
     }
 
     // =========================================================================
