@@ -351,6 +351,88 @@
           <i data-lucide="sparkles" class="w-4 h-4"></i>
           <span>Générer 3 boucles optimisées</span>
         </button>
+        <button type="button" onclick="closeLoopGeneratorModal(); openArtModal();"
+          class="w-full mt-2 py-3 rounded-2xl bg-fuchsia-50 hover:bg-fuchsia-100 border border-fuchsia-200 text-fuchsia-700 font-extrabold text-sm flex items-center justify-center gap-2 transition">
+          <i data-lucide="palette" class="w-4 h-4"></i>
+          <span>Boucle dessin : une forme avec le tracé</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOUCLE DESSIN : le tracé dessine une forme sur la carte -->
+  <div id="art-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm items-end md:items-center justify-center p-3 pb-16 md:p-4">
+    <div class="bg-white w-full md:max-w-lg rounded-3xl shadow-2xl border border-slate-200 max-h-[82dvh] flex flex-col overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <i data-lucide="palette" class="w-5 h-5 text-fuchsia-600"></i>
+            Boucle dessin
+          </h2>
+          <p id="art-origin-subtitle" class="text-xs text-slate-500 font-medium mt-0.5">Le dessin est centré sur le point rouge, ou sur le centre de la carte.</p>
+        </div>
+        <button onclick="closeArtModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-5 overflow-y-auto custom-scrollbar space-y-5">
+        <!-- 1. Demande en texte -->
+        <div>
+          <label for="art-request" class="block text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">1. Votre demande (facultatif)</label>
+          <input id="art-request" type="text" placeholder="Ex. : un cœur de 40 km"
+            onchange="applyArtRequest(this.value)"
+            class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-medium focus:outline-none focus:border-fuchsia-500" />
+          <p id="art-request-hint" class="text-[11px] text-slate-500 mt-1">Formes reconnues : cœur, étoile, cercle, carré, triangle, losange, fleur, infini, poisson, flèche, éclair, maison.</p>
+        </div>
+
+        <!-- 2. Forme -->
+        <div>
+          <label class="block text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">2. Forme à dessiner</label>
+          <div id="art-shape-grid" class="grid grid-cols-4 gap-1.5"></div>
+        </div>
+
+        <!-- 3. Taille -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="art-km-slider" class="text-xs font-extrabold uppercase tracking-wider text-slate-500">3. Longueur du parcours</label>
+            <span id="art-km-display" class="text-sm font-black text-fuchsia-600">40 km</span>
+          </div>
+          <input id="art-km-slider" type="range" min="10" max="150" step="5" value="40" oninput="updateArtKm(this.value)" class="w-full accent-fuchsia-600 cursor-pointer" />
+        </div>
+
+        <!-- 4. Orientation -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="art-rot-slider" class="text-xs font-extrabold uppercase tracking-wider text-slate-500">4. Orientation du dessin</label>
+            <span id="art-rot-display" class="text-sm font-black text-fuchsia-600">0°</span>
+          </div>
+          <div class="flex items-center gap-3">
+            <input id="art-rot-slider" type="range" min="0" max="345" step="15" value="0" oninput="updateArtRotation(this.value)" class="flex-1 accent-fuchsia-600 cursor-pointer" />
+            <svg id="art-preview" viewBox="-1.25 -1.25 2.5 2.5" class="w-20 h-20 shrink-0 rounded-xl bg-fuchsia-50 border border-fuchsia-200">
+              <g id="art-preview-group"><polygon id="art-preview-shape" points="" fill="rgba(192,38,211,0.12)" stroke="#c026d3" stroke-width="0.06" stroke-linejoin="round"></polygon></g>
+              <line x1="0" y1="-1.2" x2="0" y2="-0.95" stroke="#64748b" stroke-width="0.05"></line>
+            </svg>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">Le trait gris en haut de l'aperçu indique le nord.</p>
+        </div>
+
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 space-y-1">
+          <div class="font-extrabold text-slate-800">Comment ça marche</div>
+          <ul class="pl-4 list-disc space-y-0.5">
+            <li>La forme est placée sur la carte, puis suivie le long de vraies routes : le résultat est une approximation.</li>
+            <li>Trois variantes sont calculées ; la plus fidèle (pourcentage indiqué) est affichée en premier, avec la forme idéale en pointillés violets.</li>
+            <li>Plus le réseau routier est dense (quadrillage, villes), plus le dessin est précis. En campagne, choisissez une grande taille.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="p-4 border-t border-slate-100 bg-slate-50/80">
+        <button id="btn-generate-art" onclick="generateArtLoop()"
+          class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-700 hover:to-purple-700 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
+          <i data-lucide="palette" class="w-4 h-4"></i>
+          <span>Dessiner 3 variantes</span>
+        </button>
       </div>
     </div>
   </div>
@@ -602,7 +684,10 @@
       basemapMode: 'osmfr',
       routeCardCustomPos: null,
       importAsSegments: false,
-      streetViewMode: false
+      streetViewMode: false,
+      artShape: 'heart',
+      artKm: 40,
+      artRotation: 0
     };
 
     let map = null;
@@ -1260,6 +1345,313 @@
     }
 
     // =========================================================================
+    // BOUCLE DESSIN : le tracé dessine une forme sur la carte
+    // =========================================================================
+    const ART_SHAPES = {
+      heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
+        build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
+      star: { label: 'Étoile', emoji: '⭐', words: ['etoile', 'star'], curve: false,
+        build: () => { const p = []; for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5, r = i % 2 === 0 ? 1 : 0.45; p.push([r * Math.sin(a), r * Math.cos(a)]); } return p; } },
+      circle: { label: 'Cercle', emoji: '⚪', words: ['cercle', 'rond', 'anneau'], curve: true,
+        build: () => { const p = []; for (let i = 0; i < 90; i++) { const t = (i / 90) * 2 * Math.PI; p.push([Math.cos(t), Math.sin(t)]); } return p; } },
+      square: { label: 'Carré', emoji: '⬛', words: ['carre'], curve: false, build: () => [[-1, -1], [1, -1], [1, 1], [-1, 1]] },
+      triangle: { label: 'Triangle', emoji: '🔺', words: ['triangle'], curve: false, build: () => [[0, 1], [0.866, -0.5], [-0.866, -0.5]] },
+      diamond: { label: 'Losange', emoji: '🔶', words: ['losange', 'diamant'], curve: false, build: () => [[0, 1], [0.62, 0], [0, -1], [-0.62, 0]] },
+      flower: { label: 'Fleur', emoji: '🌸', words: ['fleur', 'marguerite'], curve: true,
+        build: () => { const p = []; for (let i = 0; i < 360; i++) { const t = (i / 360) * 2 * Math.PI, r = 0.62 + 0.38 * Math.cos(5 * t); p.push([r * Math.cos(t), r * Math.sin(t)]); } return p; } },
+      infinity: { label: 'Infini', emoji: '♾️', words: ['infini', 'huit'], curve: true,
+        build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([Math.cos(t), Math.sin(t) * Math.cos(t)]); } return p; } },
+      fish: { label: 'Poisson', emoji: '🐟', words: ['poisson'], curve: false,
+        build: () => [[1, 0], [0.4, 0.45], [-0.3, 0.35], [-0.9, 0.6], [-0.7, 0], [-0.9, -0.6], [-0.3, -0.35], [0.4, -0.45]] },
+      arrow: { label: 'Flèche', emoji: '⬆️', words: ['fleche'], curve: false,
+        build: () => [[0, 1], [0.7, 0.2], [0.28, 0.2], [0.28, -1], [-0.28, -1], [-0.28, 0.2], [-0.7, 0.2]] },
+      bolt: { label: 'Éclair', emoji: '⚡', words: ['eclair', 'foudre'], curve: false,
+        build: () => [[0.2, 1], [-0.6, 0], [-0.05, 0], [-0.3, -1], [0.65, 0.15], [0.1, 0.15]] },
+      house: { label: 'Maison', emoji: '🏠', words: ['maison'], curve: false,
+        build: () => [[-0.8, -0.8], [0.8, -0.8], [0.8, 0.1], [0, 0.9], [-0.8, 0.1]] }
+    };
+
+    // --- Géométrie de la forme (coordonnées unitaires : x vers l'est, y vers le nord, max |x|,|y| = 1) ---
+    function normalizeUnitShape(pts) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      pts.forEach(p => { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); });
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+      const k = Math.max((maxX - minX) / 2, (maxY - minY) / 2) || 1;
+      return pts.map(p => [(p[0] - cx) / k, (p[1] - cy) / k]);
+    }
+
+    function closedShapeLength(pts) {
+      let L = 0;
+      for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; L += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+      return L;
+    }
+
+    // n points régulièrement espacés le long du contour fermé
+    function resampleClosedShape(pts, n) {
+      const total = closedShapeLength(pts);
+      const out = [];
+      let seg = 0, segStart = 0;
+      for (let i = 0; i < n; i++) {
+        const target = (i / n) * total;
+        while (seg < pts.length) {
+          const a = pts[seg], b = pts[(seg + 1) % pts.length];
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (target <= segStart + len || seg === pts.length - 1) {
+            const t = len > 0 ? Math.max(0, Math.min(1, (target - segStart) / len)) : 0;
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            break;
+          }
+          segStart += len; seg++;
+        }
+      }
+      return out;
+    }
+
+    // conserve tous les sommets (les angles restent nets) et subdivise les longs côtés
+    function densifyClosedShape(pts, n) {
+      const step = closedShapeLength(pts) / n;
+      const out = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const parts = Math.max(1, Math.round(len / step));
+        for (let k = 0; k < parts; k++) out.push([a[0] + (b[0] - a[0]) * k / parts, a[1] + (b[1] - a[1]) * k / parts]);
+      }
+      return out;
+    }
+
+    function artShapePoints(shape, n) {
+      const unit = normalizeUnitShape(shape.build());
+      return shape.curve ? resampleClosedShape(unit, n) : densifyClosedShape(unit, n);
+    }
+
+    // unitaire → latitude/longitude (rotation horaire en degrés, demi-taille en km)
+    function artToLatLon(unitPts, center, halfKm, rotDeg) {
+      const th = rotDeg * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+      const kLon = 111.320 * Math.cos(center[0] * Math.PI / 180);
+      return unitPts.map(p => {
+        const x = p[0] * cs + p[1] * sn, y = -p[0] * sn + p[1] * cs;
+        return [center[0] + (y * halfKm) / 110.574, center[1] + (x * halfKm) / kLon];
+      });
+    }
+
+    // --- Routage : points de passage « through » (pas de demi-tour), par paquets pour respecter les limites du serveur ---
+    async function fetchValhallaArt(points, mode = 'quiet') {
+      const CHUNK = 16;
+      const all = [];
+      for (let start = 0; start < points.length - 1; start += CHUNK - 1) {
+        const part = points.slice(start, Math.min(points.length, start + CHUNK));
+        if (part.length < 2) break;
+        const locations = part.map((w, i) => ({ lat: w[0], lon: w[1], type: (i === 0 || i === part.length - 1) ? 'break' : 'through' }));
+        const body = {
+          locations,
+          costing: 'bicycle',
+          costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.35 : 0.6, use_hills: 0.2, avoid_bad_surfaces: 0.8 } },
+          directions_options: { units: 'kilometers', language: 'fr-FR' }
+        };
+        let data = null;
+        for (let attempt = 0; attempt < 2 && !data; attempt++) {
+          try {
+            const res = await fetch('https://valhalla1.openstreetmap.de/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (!res.ok) throw new Error('Valhalla ' + res.status);
+            data = await res.json();
+          } catch (e) {
+            if (attempt === 1) throw e;
+            await new Promise(r => setTimeout(r, 1200));
+          }
+        }
+        const seg = [];
+        for (const leg of (data.trip?.legs || [])) {
+          const pts = decodePolyline6(leg.shape);
+          if (seg.length > 0 && pts.length > 0) pts.shift();
+          seg.push(...pts);
+        }
+        if (all.length > 0 && seg.length > 0) seg.shift();
+        all.push(...seg);
+        await new Promise(r => setTimeout(r, 300));
+      }
+      return all;
+    }
+
+    // --- Fidélité du tracé par rapport à la forme idéale (0–100) ---
+    function artScore(idealLatLon, routeCoords, tolM) {
+      const lat0 = idealLatLon[0][0], lon0 = idealLatLon[0][1];
+      const kLon = 111320 * Math.cos(lat0 * Math.PI / 180), kLat = 110574;
+      const proj = c => [(c[1] - lon0) * kLon, (c[0] - lat0) * kLat];
+      const I = idealLatLon.map(proj);
+      const step = Math.max(1, Math.floor(routeCoords.length / 500));
+      const R = routeCoords.filter((_, i) => i % step === 0).map(proj);
+      const pointToSegment = (p, a, b) => {
+        const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+        const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+        return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+      };
+      const credit = d => d <= tolM ? 1 : d >= 2.5 * tolM ? 0 : 1 - (d - tolM) / (1.5 * tolM);
+      let cover = 0;
+      for (const p of I) { let best = Infinity; for (const r of R) { const d = Math.hypot(p[0] - r[0], p[1] - r[1]); if (d < best) best = d; } cover += credit(best); }
+      cover /= I.length;
+      let precision = 0;
+      for (const r of R) { let best = Infinity; for (let i = 0; i < I.length; i++) { const d = pointToSegment(r, I[i], I[(i + 1) % I.length]); if (d < best) best = d; } precision += credit(best); }
+      precision /= R.length;
+      return Math.round(100 * (0.55 * cover + 0.45 * precision));
+    }
+
+    // --- Interface ---
+    function openArtModal() {
+      buildArtShapeButtons();
+      selectArtShape(state.artShape);
+      updateArtKm(state.artKm);
+      updateArtRotation(state.artRotation);
+      const modal = document.getElementById('art-modal');
+      if (modal) { modal.classList.remove('hidden'); modal.classList.add('flex'); }
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    function closeArtModal() {
+      const modal = document.getElementById('art-modal');
+      if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+    }
+
+    function buildArtShapeButtons() {
+      const grid = document.getElementById('art-shape-grid');
+      if (!grid || grid.children.length > 0) return;
+      grid.innerHTML = Object.entries(ART_SHAPES).map(([key, sh]) =>
+        `<button type="button" data-shape="${key}" onclick="selectArtShape('${key}')" class="art-shape-btn py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-700 flex flex-col items-center gap-0.5"><span class="text-lg leading-none">${sh.emoji}</span><span>${sh.label}</span></button>`
+      ).join('');
+    }
+
+    function selectArtShape(key) {
+      if (!ART_SHAPES[key]) return;
+      state.artShape = key;
+      document.querySelectorAll('.art-shape-btn').forEach(btn => {
+        const active = btn.dataset.shape === key;
+        btn.className = active
+          ? 'art-shape-btn py-2 rounded-xl border-2 border-fuchsia-600 bg-fuchsia-50 text-[11px] font-extrabold text-fuchsia-700 flex flex-col items-center gap-0.5'
+          : 'art-shape-btn py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-700 flex flex-col items-center gap-0.5';
+      });
+      updateArtPreview();
+    }
+
+    function updateArtKm(val) {
+      state.artKm = Math.max(10, Math.min(150, Number(val) || 40));
+      const slider = document.getElementById('art-km-slider');
+      const display = document.getElementById('art-km-display');
+      if (slider) slider.value = state.artKm;
+      if (display) display.textContent = `${state.artKm} km`;
+    }
+
+    function updateArtRotation(val) {
+      state.artRotation = ((Number(val) || 0) % 360 + 360) % 360;
+      const slider = document.getElementById('art-rot-slider');
+      const display = document.getElementById('art-rot-display');
+      if (slider) slider.value = state.artRotation;
+      if (display) display.textContent = `${state.artRotation}°`;
+      updateArtPreview();
+    }
+
+    function updateArtPreview() {
+      const poly = document.getElementById('art-preview-shape');
+      const group = document.getElementById('art-preview-group');
+      const sh = ART_SHAPES[state.artShape];
+      if (!poly || !sh) return;
+      const pts = artShapePoints(sh, 120).map(p => `${(p[0] * 0.95).toFixed(3)},${(-p[1] * 0.95).toFixed(3)}`).join(' ');
+      poly.setAttribute('points', pts);
+      if (group) group.setAttribute('transform', `rotate(${state.artRotation})`);
+    }
+
+    // Comprend une demande libre : « un cœur de 40 km », « étoile 60 km », « grand cercle »…
+    function parseArtRequest(text) {
+      const norm = String(text || '').toLowerCase().replace(/œ/g, 'oe').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      let shapeKey = null;
+      for (const [key, sh] of Object.entries(ART_SHAPES)) {
+        if (sh.words.some(w => norm.includes(w))) { shapeKey = key; break; }
+      }
+      const m = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kilom)/);
+      const km = m ? Math.round(parseFloat(m[1].replace(',', '.'))) : null;
+      return { shapeKey, km };
+    }
+
+    function applyArtRequest(text) {
+      if (!String(text || '').trim()) return;
+      const { shapeKey, km } = parseArtRequest(text);
+      const hint = document.getElementById('art-request-hint');
+      if (shapeKey) selectArtShape(shapeKey);
+      if (km) updateArtKm(km);
+      if (hint) {
+        hint.textContent = shapeKey
+          ? `Compris : ${ART_SHAPES[shapeKey].label}${km ? ' · ' + state.artKm + ' km' : ''}.`
+          : 'Forme non reconnue : choisissez-la dans la liste ci-dessous.';
+      }
+    }
+
+    // --- Génération : 3 variantes (centre légèrement décalé pour mieux « tomber » sur les routes) ---
+    async function generateArtLoop() {
+      const shape = ART_SHAPES[state.artShape];
+      if (!shape) return;
+      const btn = document.getElementById('btn-generate-art');
+      const reqEl = document.getElementById('art-request');
+      if (reqEl && reqEl.value.trim()) applyArtRequest(reqEl.value);
+
+      const center = state.loopCustomOriginCoords || state.userGpsCoords || [map.getCenter().lat, map.getCenter().lng];
+      const targetKm = state.artKm;
+      const rot = state.artRotation;
+      const unitLen = closedShapeLength(normalizeUnitShape(shape.build()));
+      let halfKm = (targetKm / 1.25) / unitLen;                 // les routes allongent le tracé d'environ 25 %
+      const nWp = Math.max(12, Math.min(36, Math.round((targetKm / 1.25) / 1.8)));
+      const offsets = [[0, 0], [0.18, 0.12], [-0.18, -0.12]];
+      const results = [];
+
+      if (btn) btn.disabled = true;
+      try {
+        for (let k = 0; k < offsets.length; k++) {
+          if (btn) btn.innerHTML = `<span>Calcul de la variante ${k + 1}/${offsets.length}…</span>`;
+          const kLon = 111.320 * Math.cos(center[0] * Math.PI / 180);
+          const c = [center[0] + (offsets[k][1] * halfKm) / 110.574, center[1] + (offsets[k][0] * halfKm) / kLon];
+
+          // départ au point le plus au sud du dessin, puis fermeture de la boucle
+          let wp = artToLatLon(artShapePoints(shape, nWp), c, halfKm, rot);
+          let iStart = 0;
+          wp.forEach((p, i) => { if (p[0] < wp[iStart][0]) iStart = i; });
+          wp = wp.slice(iStart).concat(wp.slice(0, iStart));
+          wp.push(wp[0]);
+
+          try {
+            const coords = await fetchValhallaArt(wp, state.loopRoutingMode);
+            if (coords.length < 10) continue;
+            const L = computePathDistanceKm(coords);
+            const ideal = artToLatLon(artShapePoints(shape, 240), c, halfKm, rot);
+            const score = artScore(ideal, coords, Math.max(200, 0.07 * halfKm * 1000));
+            const route = buildRouteObject(`${shape.emoji} ${shape.label} · ${Math.round(L)} km · fidélité ${score} %`, coords);
+            route.artIdeal = ideal.concat([ideal[0]]);
+            route.artScore = score;
+            results.push(route);
+            // recale la taille des variantes suivantes sur la longueur demandée
+            if (k === 0 && L > 0) halfKm *= Math.max(0.6, Math.min(1.6, targetKm / L));
+          } catch (e) {
+            console.warn('[Boucle dessin] variante ignorée', e);
+          }
+        }
+        if (results.length === 0) throw new Error('aucune variante');
+        results.sort((a, b) => b.artScore - a.artScore);
+        state.routes = results;
+        state.activeRouteIndex = 0;
+        closeArtModal();
+        displayRouteOnMap(state.routes[0]);
+        showToast(results[0].artScore < 45
+          ? 'Dessin peu fidèle : essayez une plus grande taille, une autre orientation ou une zone plus dense en routes'
+          : `${results.length} variantes de dessin générées`, 5000);
+      } catch (e) {
+        showToast('Impossible de calculer le dessin — vérifiez votre connexion');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = `<i data-lucide="palette" class="w-4 h-4"></i><span>Dessiner 3 variantes</span>`;
+          if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+      }
+    }
+
+    // =========================================================================
     // ANALYSE D'UN ITINÉRAIRE (NOUVELLES ROUTES, TUILES, VENT, SEGMENTS, CÔTES)
     // =========================================================================
     function buildRouteObject(name, coords) {
@@ -1394,32 +1786,38 @@
         return [coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t, coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t];
       };
 
-      const smallEvery = Math.max(0.25, Math.min(0.6, totalKm / 40));
-      const ratio = Math.max(2, Math.round((totalKm / 10) / smallEvery));
-      for (let j = 1; j * smallEvery < totalKm - 0.1; j++) {
-        const km = j * smallEvery;
+      // Grosses pastilles : ~10 par parcours. Petites flèches : 60 % de moins qu'avant (espacement ×2,5).
+      const baseSmall = Math.max(0.25, Math.min(0.6, totalKm / 40));
+      const bigEvery = Math.max(2, Math.round((totalKm / 10) / baseSmall)) * baseSmall;
+      const smallEvery = baseSmall * 2.5;
+
+      const place = (km, big) => {
         const pos = locate(km);
         const ahead = locate(Math.min(totalKm, km + 0.08));
-        if (pos[0] === ahead[0] && pos[1] === ahead[1]) continue;
+        if (pos[0] === ahead[0] && pos[1] === ahead[1]) return;
         const brng = bearingDeg(pos, ahead);
         const fx = windEffectForBearing(brng);
-        let icon;
-        if (j % ratio === 0) {
-          icon = L.divIcon({
-            className: 'wind-marker-icon',
-            html: `<div style="display:flex;align-items:center;height:28px;"><div style="width:28px;height:28px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border-2 border-white shadow-lg flex items-center justify-center text-white text-base font-black leading-none shrink-0">↑</div><span style="background:${fx.color}" class="ml-1 px-1.5 py-0.5 rounded-full text-white text-[10px] font-extrabold border border-white shadow whitespace-nowrap">${fx.label}</span></div>`,
-            iconSize: [74, 28],
-            iconAnchor: [14, 14]
-          });
-        } else {
-          icon = L.divIcon({
-            className: 'wind-marker-icon',
-            html: `<div style="width:16px;height:16px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border border-white shadow flex items-center justify-center text-white text-[10px] font-black leading-none">↑</div>`,
-            iconSize: [16, 16],
-            iconAnchor: [8, 8]
-          });
-        }
-        L.marker(pos, { icon, interactive: false, keyboard: false, zIndexOffset: j % ratio === 0 ? 500 : 0 }).addTo(routeLayerGroup);
+        const icon = big
+          ? L.divIcon({
+              className: 'wind-marker-icon',
+              html: `<div style="display:flex;align-items:center;height:28px;"><div style="width:28px;height:28px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border-2 border-white shadow-lg flex items-center justify-center text-white text-base font-black leading-none shrink-0">↑</div><span style="background:${fx.color}" class="ml-1 px-1.5 py-0.5 rounded-full text-white text-[10px] font-extrabold border border-white shadow whitespace-nowrap">${fx.label}</span></div>`,
+              iconSize: [74, 28],
+              iconAnchor: [14, 14]
+            })
+          : L.divIcon({
+              className: 'wind-marker-icon',
+              html: `<div style="width:16px;height:16px;transform:rotate(${brng}deg);background:${fx.color}" class="rounded-full border border-white shadow flex items-center justify-center text-white text-[10px] font-black leading-none">↑</div>`,
+              iconSize: [16, 16],
+              iconAnchor: [8, 8]
+            });
+        L.marker(pos, { icon, interactive: false, keyboard: false, zIndexOffset: big ? 500 : 0 }).addTo(routeLayerGroup);
+      };
+
+      for (let km = bigEvery; km < totalKm - 0.1; km += bigEvery) place(km, true);
+      for (let km = smallEvery; km < totalKm - 0.1; km += smallEvery) {
+        const r = km % bigEvery;
+        if (Math.min(r, bigEvery - r) < Math.min(0.15, smallEvery / 3)) continue; // évite de chevaucher une pastille
+        place(km, false);
       }
     }
 
@@ -1452,6 +1850,11 @@
       }
       if (chunk.length >= 2) {
         L.polyline(chunk, { color: chunkRidden ? '#f59e0b' : '#10b981', weight: 5, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
+      }
+
+      // Boucle dessin : forme idéale en pointillés violets
+      if (route.artIdeal && route.artIdeal.length > 2) {
+        L.polyline(route.artIdeal, { color: '#a21caf', weight: 3, opacity: 0.85, dashArray: '2, 8', interactive: false }).addTo(routeLayerGroup);
       }
 
       // Vent : flèches de sens de marche, colorées selon l'effet du vent (dos / côté / face)
@@ -1720,10 +2123,57 @@
       showToast('Itinéraire supprimé');
     }
 
+    // Simplification Douglas-Peucker (tolérance en mètres) : Valhalla fournit des dizaines de milliers de points,
+    // trop pour l'import de parcours Garmin Connect. 1,5 à ~10 m d'écart au maximum : invisible à vélo.
+    function simplifyPathMeters(coords, epsM) {
+      const n = coords.length;
+      if (n < 3) return coords.slice();
+      const kx = 111320 * Math.cos(coords[0][0] * Math.PI / 180), ky = 110540;
+      const X = coords.map(c => c[1] * kx), Y = coords.map(c => c[0] * ky);
+      const keep = new Uint8Array(n);
+      keep[0] = 1; keep[n - 1] = 1;
+      const stack = [[0, n - 1]];
+      while (stack.length) {
+        const [a, b] = stack.pop();
+        const dx = X[b] - X[a], dy = Y[b] - Y[a], len2 = dx * dx + dy * dy;
+        let maxD = 0, idx = -1;
+        for (let i = a + 1; i < b; i++) {
+          let d;
+          if (len2 === 0) {
+            d = Math.hypot(X[i] - X[a], Y[i] - Y[a]);
+          } else {
+            const t = Math.max(0, Math.min(1, ((X[i] - X[a]) * dx + (Y[i] - Y[a]) * dy) / len2));
+            d = Math.hypot(X[i] - (X[a] + t * dx), Y[i] - (Y[a] + t * dy));
+          }
+          if (d > maxD) { maxD = d; idx = i; }
+        }
+        if (maxD > epsM && idx > 0) { keep[idx] = 1; stack.push([a, idx], [idx, b]); }
+      }
+      return coords.filter((_, i) => keep[i] === 1);
+    }
+
+    function simplifyForGpx(coords, maxPts = 3000) {
+      let out = coords, eps = 1.5;
+      for (let k = 0; k < 10 && out.length > maxPts; k++) {
+        out = simplifyPathMeters(coords, eps);
+        eps *= 1.8;
+      }
+      return out;
+    }
+
+    // GPX 1.1 conforme (espace de noms obligatoire pour Garmin Connect)
     function buildRouteGpx(route) {
-      const trkpts = route.coords.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
-      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloTrack">\n  <trk>\n    <name>${escapeHtml(route.name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
-      const filename = `${route.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
+      const name = escapeHtml(route.name || 'Itinéraire VeloTrack');
+      const pts = simplifyForGpx(route.coords);
+      const trkpts = pts.map(c => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}"></trkpt>`).join('\n');
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<gpx version="1.1" creator="VeloTrack" xmlns="http://www.topografix.com/GPX/1/1" ` +
+        `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
+        `xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n` +
+        `  <metadata>\n    <name>${name}</name>\n    <time>${new Date().toISOString()}</time>\n  </metadata>\n` +
+        `  <trk>\n    <name>${name}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>\n`;
+      const base = String(route.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '');
+      const filename = `${base || 'itineraire_velotrack'}.gpx`;
       return { gpx, filename };
     }
 
@@ -1746,7 +2196,7 @@
       if (!route) return;
       const { gpx, filename } = buildRouteGpx(route);
       if (navigator.share && navigator.canShare) {
-        for (const type of ['application/gpx+xml', 'text/xml', 'text/plain']) {
+        for (const type of ['application/gpx+xml', 'text/xml']) { // pas de text/plain : certaines applis y ajoutent « .txt »
           try {
             const file = new File([gpx], filename, { type });
             if (!navigator.canShare({ files: [file] })) continue;
