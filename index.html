@@ -433,6 +433,7 @@
           <i data-lucide="palette" class="w-4 h-4"></i>
           <span>Dessiner 3 variantes</span>
         </button>
+        <p id="art-version" class="text-center text-[10px] text-slate-400 mt-2"></p>
       </div>
     </div>
   </div>
@@ -647,8 +648,16 @@
     // PWA : enregistrement du service worker (fonctionne uniquement en HTTPS)
     // =========================================================================
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // une nouvelle version vient de s'installer : on recharge une fois pour l'afficher
+        if (hadController && !reloaded) { reloaded = true; location.reload(); }
+      });
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch(err => console.warn('[PWA] service worker non enregistré', err));
+        navigator.serviceWorker.register('./sw.js')
+          .then(reg => reg.update())
+          .catch(err => console.warn('[PWA] service worker non enregistré', err));
       });
     }
 
@@ -1347,6 +1356,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
+    const APP_VERSION = '2026-12-03-d';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -1480,8 +1490,10 @@
 
     // Dernier recours : tronçon par tronçon, en sautant les points que le serveur ne sait pas atteindre
     async function routePairwise(part, mode, info) {
+      info.pairwise = true;
       const out = [];
-      let last = part[0], failsInARow = 0;
+      let last = part[0], failsInARow = 0, lastErr = null;
+      const giveUpAfter = Math.max(2, Math.min(4, part.length - 1));
       for (let i = 1; i < part.length; i++) {
         try {
           const c = await valhallaCall([last, part[i]], ['break', 'break'], mode);
@@ -1491,38 +1503,48 @@
           failsInARow = 0;
         } catch (e) {
           if (e.network) throw e;
+          lastErr = e;
           info.skipped++; info.lastError = e.message;
-          if (++failsInARow >= 4) throw e; // le serveur refuse tout : inutile d'insister
+          if (++failsInARow >= giveUpAfter) throw e; // le serveur refuse tout : inutile d'insister
         }
         await artSleep(250);
       }
-      info.pairwise = true;
+      if (out.length === 0 && part.length >= 3 && lastErr) throw lastErr;
       return out;
     }
 
-    // Paquets de 16 points au plus. 1) points « through » (pas de demi-tour) 2) tous en « break » 3) tronçon par tronçon
+    // Paquets de 16 points au plus (réduits automatiquement si le serveur limite le nombre de points).
+    // 1) points « through » (pas de demi-tour) 2) tous en « break » 3) tronçon par tronçon
     async function fetchValhallaArt(points, mode = 'quiet', info = { skipped: 0 }) {
-      const CHUNK = 16;
+      info.chunk = info.chunk || 16;
       const all = [];
-      for (let start = 0; start < points.length - 1; start += CHUNK - 1) {
-        const part = points.slice(start, Math.min(points.length, start + CHUNK));
+      let start = 0;
+      while (start < points.length - 1) {
+        const part = points.slice(start, Math.min(points.length, start + Math.max(2, info.chunk)));
         if (part.length < 2) break;
         let seg;
         try {
+          if (info.skipThrough) throw Object.assign(new Error('through déjà refusé'), { known: true });
           seg = await valhallaCall(part, part.map((_, i) => (i === 0 || i === part.length - 1) ? 'break' : 'through'), mode);
         } catch (e1) {
           if (e1.network) throw e1;
-          info.fallback = true; info.lastError = e1.message;
+          if (!e1.known) { info.fallback = true; info.lastError = e1.message; }
           try {
             seg = await valhallaCall(part, part.map(() => 'break'), mode);
+            if (!e1.known) info.skipThrough = true; // « through » refusé mais « break » accepté : on ne réessaie plus « through »
           } catch (e2) {
             if (e2.network) throw e2;
             info.lastError = e2.message;
+            if (part.length > 3 && /locations?|too many/i.test(`${e1.message} ${e2.message}`)) {
+              info.chunk = Math.max(3, Math.floor(part.length / 2) + 1); // limite de points : paquets plus petits
+              continue;                                                   // on recommence au même endroit
+            }
             seg = await routePairwise(part, mode, info);
           }
         }
         if (all.length > 0 && seg.length > 0) seg.shift();
         all.push(...seg);
+        start += part.length - 1;
         await artSleep(300);
       }
       return all;
@@ -1553,6 +1575,8 @@
 
     // --- Interface ---
     function openArtModal() {
+      const ver = document.getElementById('art-version');
+      if (ver) ver.textContent = 'Version du code : ' + APP_VERSION;
       buildArtShapeButtons();
       selectArtShape(state.artShape);
       updateArtKm(state.artKm);
@@ -1655,12 +1679,13 @@
       const nWp = Math.max(12, Math.min(36, Math.round((targetKm / 1.25) / 1.8)));
       const offsets = [[0, 0], [0.18, 0.12], [-0.18, -0.12]];
       const results = [];
-      const info = { fallback: false, pairwise: false, skipped: 0, lastError: '', network: false };
+      const info = { fallback: false, pairwise: false, skipThrough: false, skipped: 0, failedVariants: 0, lastError: '', network: false };
+      const t0 = Date.now();
 
       if (btn) btn.disabled = true;
       try {
         for (let k = 0; k < offsets.length; k++) {
-          if (btn) btn.innerHTML = `<span>Calcul de la variante ${k + 1}/${offsets.length}…</span>`;
+          if (btn) btn.innerHTML = `<span>Calcul de la variante ${k + 1}/${offsets.length}…${info.pairwise ? ' (calcul détaillé, patientez)' : ''}</span>`;
           const kLon = 111.320 * Math.cos(center[0] * Math.PI / 180);
           const c = [center[0] + (offsets[k][1] * halfKm) / 110.574, center[1] + (offsets[k][0] * halfKm) / kLon];
 
@@ -1683,12 +1708,15 @@
             results.push(route);
             // recale la taille des variantes suivantes sur la longueur demandée
             if (k === 0 && L > 0) halfKm *= Math.max(0.6, Math.min(1.6, targetKm / L));
-            if (info.pairwise) break; // repli tronçon par tronçon = beaucoup de requêtes : une seule variante suffit
+            if (Date.now() - t0 > 110000) break; // garde-fou : au-delà de ~2 minutes, on garde ce qui est déjà calculé
           } catch (e) {
             info.lastError = e.message;
             info.network = !!e.network;
+            info.failedVariants++;
             console.warn('[Boucle dessin] variante ignorée', e);
-            if (e.network || info.fallback) break; // inutile d'enchaîner d'autres variantes si le serveur refuse déjà
+            // un point précis peut être inaccessible pour une variante seulement : on tente la suivante,
+            // mais si deux variantes échouent sans aucun succès, le serveur refuse tout : on s'arrête
+            if (e.network || (results.length === 0 && info.failedVariants >= 2)) break;
           }
         }
         if (results.length === 0) throw new Error('aucune variante');
@@ -1705,7 +1733,7 @@
       } catch (e) {
         console.error('[Boucle dessin]', e, info);
         const detail = info.network ? 'serveur de routage injoignable, vérifiez votre connexion' : (info.lastError || e.message || 'erreur inconnue');
-        showToast(`Calcul du dessin impossible : ${detail}`, 8000);
+        showToast(`Calcul du dessin impossible : ${detail} (v${APP_VERSION})`, 8000);
       } finally {
         if (btn) {
           btn.disabled = false;
