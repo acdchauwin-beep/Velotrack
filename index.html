@@ -1435,40 +1435,95 @@
       });
     }
 
-    // --- Routage : points de passage « through » (pas de demi-tour), par paquets pour respecter les limites du serveur ---
-    async function fetchValhallaArt(points, mode = 'quiet') {
+    // --- Routage Valhalla pour les dessins ---
+    const artSleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    // Un appel Valhalla ; en cas de refus, l'erreur contient le message du serveur (err.status, err.network)
+    async function valhallaCall(points, types, mode) {
+      const body = {
+        locations: points.map((w, i) => ({ lat: w[0], lon: w[1], type: types[i] })),
+        costing: 'bicycle',
+        costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.35 : 0.6, use_hills: 0.2, avoid_bad_surfaces: 0.8 } },
+        directions_options: { units: 'kilometers', language: 'fr-FR' }
+      };
+      for (let attempt = 0; ; attempt++) {
+        let res;
+        try {
+          res = await fetch('https://valhalla1.openstreetmap.de/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        } catch (e) {
+          if (attempt === 1) { const err = new Error('serveur injoignable'); err.network = true; throw err; }
+          await artSleep(1200);
+          continue;
+        }
+        if (!res.ok) {
+          let detail = '';
+          try { const j = await res.json(); detail = j.error || j.status || ''; } catch (e) { /* pas de détail */ }
+          const err = new Error(`Valhalla ${res.status}${detail ? ' — ' + detail : ''}`);
+          err.status = res.status;
+          if (res.status === 429 || res.status >= 500) {
+            if (attempt === 1) throw err;
+            await artSleep(1500);
+            continue;
+          }
+          throw err; // 4xx : inutile de réessayer tel quel
+        }
+        const data = await res.json();
+        const coords = [];
+        for (const leg of (data.trip?.legs || [])) {
+          const pts = decodePolyline6(leg.shape);
+          if (coords.length > 0 && pts.length > 0) pts.shift();
+          coords.push(...pts);
+        }
+        return coords;
+      }
+    }
+
+    // Dernier recours : tronçon par tronçon, en sautant les points que le serveur ne sait pas atteindre
+    async function routePairwise(part, mode, info) {
+      const out = [];
+      let last = part[0], failsInARow = 0;
+      for (let i = 1; i < part.length; i++) {
+        try {
+          const c = await valhallaCall([last, part[i]], ['break', 'break'], mode);
+          if (out.length && c.length) c.shift();
+          out.push(...c);
+          last = part[i];
+          failsInARow = 0;
+        } catch (e) {
+          if (e.network) throw e;
+          info.skipped++; info.lastError = e.message;
+          if (++failsInARow >= 4) throw e; // le serveur refuse tout : inutile d'insister
+        }
+        await artSleep(250);
+      }
+      info.pairwise = true;
+      return out;
+    }
+
+    // Paquets de 16 points au plus. 1) points « through » (pas de demi-tour) 2) tous en « break » 3) tronçon par tronçon
+    async function fetchValhallaArt(points, mode = 'quiet', info = { skipped: 0 }) {
       const CHUNK = 16;
       const all = [];
       for (let start = 0; start < points.length - 1; start += CHUNK - 1) {
         const part = points.slice(start, Math.min(points.length, start + CHUNK));
         if (part.length < 2) break;
-        const locations = part.map((w, i) => ({ lat: w[0], lon: w[1], type: (i === 0 || i === part.length - 1) ? 'break' : 'through' }));
-        const body = {
-          locations,
-          costing: 'bicycle',
-          costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.35 : 0.6, use_hills: 0.2, avoid_bad_surfaces: 0.8 } },
-          directions_options: { units: 'kilometers', language: 'fr-FR' }
-        };
-        let data = null;
-        for (let attempt = 0; attempt < 2 && !data; attempt++) {
+        let seg;
+        try {
+          seg = await valhallaCall(part, part.map((_, i) => (i === 0 || i === part.length - 1) ? 'break' : 'through'), mode);
+        } catch (e1) {
+          if (e1.network) throw e1;
+          info.fallback = true; info.lastError = e1.message;
           try {
-            const res = await fetch('https://valhalla1.openstreetmap.de/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-            if (!res.ok) throw new Error('Valhalla ' + res.status);
-            data = await res.json();
-          } catch (e) {
-            if (attempt === 1) throw e;
-            await new Promise(r => setTimeout(r, 1200));
+            seg = await valhallaCall(part, part.map(() => 'break'), mode);
+          } catch (e2) {
+            if (e2.network) throw e2;
+            info.lastError = e2.message;
+            seg = await routePairwise(part, mode, info);
           }
-        }
-        const seg = [];
-        for (const leg of (data.trip?.legs || [])) {
-          const pts = decodePolyline6(leg.shape);
-          if (seg.length > 0 && pts.length > 0) pts.shift();
-          seg.push(...pts);
         }
         if (all.length > 0 && seg.length > 0) seg.shift();
         all.push(...seg);
-        await new Promise(r => setTimeout(r, 300));
+        await artSleep(300);
       }
       return all;
     }
@@ -1600,6 +1655,7 @@
       const nWp = Math.max(12, Math.min(36, Math.round((targetKm / 1.25) / 1.8)));
       const offsets = [[0, 0], [0.18, 0.12], [-0.18, -0.12]];
       const results = [];
+      const info = { fallback: false, pairwise: false, skipped: 0, lastError: '', network: false };
 
       if (btn) btn.disabled = true;
       try {
@@ -1616,7 +1672,7 @@
           wp.push(wp[0]);
 
           try {
-            const coords = await fetchValhallaArt(wp, state.loopRoutingMode);
+            const coords = await fetchValhallaArt(wp, state.loopRoutingMode, info);
             if (coords.length < 10) continue;
             const L = computePathDistanceKm(coords);
             const ideal = artToLatLon(artShapePoints(shape, 240), c, halfKm, rot);
@@ -1627,8 +1683,12 @@
             results.push(route);
             // recale la taille des variantes suivantes sur la longueur demandée
             if (k === 0 && L > 0) halfKm *= Math.max(0.6, Math.min(1.6, targetKm / L));
+            if (info.pairwise) break; // repli tronçon par tronçon = beaucoup de requêtes : une seule variante suffit
           } catch (e) {
+            info.lastError = e.message;
+            info.network = !!e.network;
             console.warn('[Boucle dessin] variante ignorée', e);
+            if (e.network || info.fallback) break; // inutile d'enchaîner d'autres variantes si le serveur refuse déjà
           }
         }
         if (results.length === 0) throw new Error('aucune variante');
@@ -1637,11 +1697,15 @@
         state.activeRouteIndex = 0;
         closeArtModal();
         displayRouteOnMap(state.routes[0]);
-        showToast(results[0].artScore < 45
+        let msg = results[0].artScore < 45
           ? 'Dessin peu fidèle : essayez une plus grande taille, une autre orientation ou une zone plus dense en routes'
-          : `${results.length} variantes de dessin générées`, 5000);
+          : `${results.length} variante(s) de dessin générée(s)`;
+        if (info.skipped > 0) msg += ` — ${info.skipped} point(s) inaccessible(s) ignoré(s)`;
+        showToast(msg, 5000);
       } catch (e) {
-        showToast('Impossible de calculer le dessin — vérifiez votre connexion');
+        console.error('[Boucle dessin]', e, info);
+        const detail = info.network ? 'serveur de routage injoignable, vérifiez votre connexion' : (info.lastError || e.message || 'erreur inconnue');
+        showToast(`Calcul du dessin impossible : ${detail}`, 8000);
       } finally {
         if (btn) {
           btn.disabled = false;
