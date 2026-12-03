@@ -1344,7 +1344,7 @@
           const p1 = destinationPoint(origin, r * 0.95, v.angles[0]);
           const p2 = destinationPoint(origin, r * 1.35, v.angles[1]);
           const p3 = destinationPoint(origin, r * 0.9, v.angles[2]);
-          const coords = await fetchValhallaRoute([origin, p1, p2, p3, origin], state.loopRoutingMode);
+          const coords = removeShortSpurs(await fetchValhallaRoute([origin, p1, p2, p3, origin], state.loopRoutingMode));
           if (coords.length > 5) {
             const rt = buildRouteObject(v.name, coords);
             rt.autoFix = true; // les ronds-points à contresens seront corrigés automatiquement
@@ -1374,7 +1374,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-04-g';
+    const APP_VERSION = '2026-12-05-h';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -1729,7 +1729,7 @@
           wp.push(wp[0]);
 
           try {
-            const coords = await fetchValhallaArt(wp, state.loopRoutingMode, info);
+            const coords = removeShortSpurs(await fetchValhallaArt(wp, state.loopRoutingMode, info));
             if (coords.length < 10) continue;
             const L = computePathDistanceKm(coords);
             const ideal = artToLatLon(artShapePoints(shape, 240), c, halfKm, rot);
@@ -1929,6 +1929,7 @@
           rings.push(buildRingInfo(g));
         }
         route.wrongWaySections = findWrongWayPassages(route.coords, rings);
+        route.ringCenters = rings.map(r => [r.lat0, r.lon0, r.r]);
         route.roundaboutStatus = 'done';
       } catch (e) {
         route.roundaboutStatus = 'error';
@@ -1965,21 +1966,24 @@
           });
         });
         const nearUnpaved = (c) => toAvoid.some(sec => sec.some(p => haversineKm(p, c) < 0.06));
+        // Un point de passage posé près d'un rond-point se « colle » sur une branche latérale : le routeur y va puis fait un tour complet pour revenir
+        const nearRing = (c) => (route.ringCenters || []).some(rc => haversineKm([rc[0], rc[1]], c) * 1000 < rc[2] + 150);
 
         const coords = route.coords;
         const way = [coords[0]];
-        let acc = 0, nextKm = 1.2;
+        let acc = 0, nextKm = 2.0;
         for (let i = 1; i < coords.length - 1; i++) {
           acc += haversineKm(coords[i - 1], coords[i]);
           if (acc >= nextKm) {
-            nextKm += 1.2;
-            if (!nearUnpaved(coords[i])) way.push(coords[i]);
+            if (nearUnpaved(coords[i]) || nearRing(coords[i])) continue; // on retente au point suivant
+            nextKm += 2.0;
+            way.push(coords[i]);
           }
         }
         way.push(coords[coords.length - 1]);
 
         const info = { skipped: 0, exclude };
-        const newCoords = await fetchValhallaArt(way, state.loopRoutingMode, info);
+        const newCoords = removeShortSpurs(await fetchValhallaArt(way, state.loopRoutingMode, info));
         if (newCoords.length < 10) throw new Error('aucun tracé trouvé');
         const baseName = String(route.name || 'Itinéraire').replace(/ · (sans chemin|corrigé)$/, '');
         const updated = buildRouteObject(`${baseName} · corrigé`, newCoords);
@@ -2442,6 +2446,51 @@
       state.routes[state.activeRouteIndex] = updated;
       displayRouteOnMap(updated);
       showToast('Sens de l’itinéraire inversé');
+    }
+
+    // Supprime les petites « antennes » : le tracé s'engage dans une voie latérale puis revient presque au même point.
+    // Causes typiques : un point de passage posé sur une branche de rond-point ou une impasse (le routeur va jusqu'au bout et revient).
+    // Conserve les vrais tours de rond-point (trajet bien plus long que 2 × l'éloignement) et les 100 premiers/derniers mètres.
+    function removeShortSpurs(coords, maxArmM = 120) {
+      const n = coords.length;
+      if (n < 8) return coords;
+      const cum = [0];
+      for (let i = 1; i < n; i++) cum.push(cum[i - 1] + haversineKm(coords[i - 1], coords[i]) * 1000);
+      const total = cum[n - 1];
+      const res = [coords[0]];
+      let i = 0;
+      while (i < n - 1) {
+        let jBest = -1;
+        if (cum[i] > 100 && total - cum[i] > 100) {
+          for (let j = i + 3; j < n; j++) {
+            const len = cum[j] - cum[i];
+            if (len > 2 * maxArmM * 1.3) break;
+            const back = haversineKm(coords[i], coords[j]) * 1000;
+            if (back < 18) {
+              let maxD = 0, kF = i + 1;
+              for (let k = i + 1; k < j; k++) {
+                const dk = haversineKm(coords[i], coords[k]) * 1000;
+                if (dk > maxD) { maxD = dk; kF = k; }
+              }
+              if (maxD >= 8 && maxD <= maxArmM && back <= 0.35 * maxD && len / (2 * maxD) <= 1.2) {
+                // l'excursion doit être MINCE : tous ses points restent près de l'axe départ → bout de l'antenne.
+                // Un tour de rond-point, lui, s'écarte de l'axe d'environ la moitié de son diamètre.
+                const ax = (coords[kF][1] - coords[i][1]) * Math.cos(coords[i][0] * Math.PI / 180), ay = coords[kF][0] - coords[i][0];
+                const axLen = Math.hypot(ax, ay) || 1e-9;
+                let width = 0;
+                for (let k = i + 1; k < j; k++) {
+                  const px = (coords[k][1] - coords[i][1]) * Math.cos(coords[i][0] * Math.PI / 180), py = coords[k][0] - coords[i][0];
+                  width = Math.max(width, Math.abs(px * ay - py * ax) / axLen * 111320);
+                }
+                if (width <= 0.3 * maxD) jBest = j;
+              }
+            }
+          }
+        }
+        if (jBest > 0) { res.push(coords[jBest]); i = jBest; }
+        else { res.push(coords[i + 1]); i++; }
+      }
+      return res;
     }
 
     function cleanOutAndBacksFromCoords(coords) {
