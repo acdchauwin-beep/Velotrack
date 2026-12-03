@@ -495,6 +495,19 @@
         </div>
       </div>
 
+      <!-- Bloc revêtement : chemins non revêtus -->
+      <div id="route-surface-box" class="p-2.5 rounded-2xl bg-stone-50 border border-stone-200">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-stone-800 flex items-center gap-1.5 min-w-0">
+            <i data-lucide="route" class="w-3.5 h-3.5 text-stone-600 shrink-0"></i>
+            <span id="route-surface-summary" class="truncate">Analyse du revêtement…</span>
+          </span>
+          <button id="route-surface-fix" type="button" onclick="rerouteAvoidingUnpaved()"
+            class="hidden shrink-0 text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-white shadow-sm">Éviter</button>
+        </div>
+        <div id="route-roundabout-line" class="hidden mt-1.5 text-[11px] font-extrabold text-red-700"></div>
+      </div>
+
       <!-- Bloc Segments Strava identifiés sur le parcours -->
       <div id="route-segments-box" class="hidden p-2.5 rounded-2xl bg-orange-50/70 border border-orange-200/90 space-y-1.5">
         <div class="flex items-center justify-between">
@@ -1219,24 +1232,27 @@
 
     async function fetchValhallaRoute(waypoints, mode = 'quiet') {
       const locations = waypoints.map(w => ({ lat: w[0], lon: w[1], type: 'break' }));
-      const body = {
+      const makeBody = (avoidBad) => ({
         locations,
         costing: 'bicycle',
         costing_options: {
           bicycle: {
             bicycle_type: 'Road',
-            use_roads: mode === 'quiet' ? 0.25 : 0.55,
+            use_roads: mode === 'quiet' ? 0.4 : 0.65,
             use_hills: 0.4,
-            avoid_bad_surfaces: 0.9
+            avoid_bad_surfaces: avoidBad
           }
         },
         directions_options: { units: 'kilometers', language: 'fr-FR' }
-      };
-      const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+      });
+      const post = (avoidBad) => fetch('https://valhalla1.openstreetmap.de/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
+        body: JSON.stringify(makeBody(avoidBad))
       });
+      // 1.0 = aucun revêtement dégradé autorisé (même au départ et à l'arrivée) ; si le serveur ne trouve rien, on assouplit
+      let res = await post(1.0);
+      if (!res.ok && res.status >= 400 && res.status < 500 && res.status !== 429) res = await post(0.9);
       if (!res.ok) throw new Error('Valhalla indisponible');
       const data = await res.json();
       const coords = [];
@@ -1330,7 +1346,9 @@
           const p3 = destinationPoint(origin, r * 0.9, v.angles[2]);
           const coords = await fetchValhallaRoute([origin, p1, p2, p3, origin], state.loopRoutingMode);
           if (coords.length > 5) {
-            generated.push(buildRouteObject(v.name, coords));
+            const rt = buildRouteObject(v.name, coords);
+            rt.autoFix = true; // les ronds-points à contresens seront corrigés automatiquement
+            generated.push(rt);
           }
         }
         if (generated.length === 0) throw new Error('Aucune boucle générée');
@@ -1356,7 +1374,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-03-d';
+    const APP_VERSION = '2026-12-04-g';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -1449,13 +1467,27 @@
     const artSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
     // Un appel Valhalla ; en cas de refus, l'erreur contient le message du serveur (err.status, err.network)
-    async function valhallaCall(points, types, mode) {
+    // Revêtement : 1.0 = chemins non revêtus interdits ; si le serveur refuse (4xx), on retente à 0.9 et on s'en souvient (ctx.relaxed)
+    async function valhallaCall(points, types, mode, ctx = {}) {
+      try {
+        return await valhallaCallOnce(points, types, mode, ctx, ctx.relaxed ? 0.9 : 1.0);
+      } catch (e) {
+        const clientError = e.status >= 400 && e.status < 500 && e.status !== 429;
+        if (e.network || ctx.relaxed || !clientError) throw e;
+        const out = await valhallaCallOnce(points, types, mode, ctx, 0.9);
+        ctx.relaxed = true;
+        return out;
+      }
+    }
+
+    async function valhallaCallOnce(points, types, mode, ctx, avoidBad) {
       const body = {
         locations: points.map((w, i) => ({ lat: w[0], lon: w[1], type: types[i] })),
         costing: 'bicycle',
-        costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.35 : 0.6, use_hills: 0.2, avoid_bad_surfaces: 0.8 } },
+        costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.45 : 0.65, use_hills: 0.2, avoid_bad_surfaces: avoidBad } },
         directions_options: { units: 'kilometers', language: 'fr-FR' }
       };
+      if (ctx.exclude && ctx.exclude.length) body.exclude_locations = ctx.exclude; // routes à éviter (tronçons non revêtus)
       for (let attempt = 0; ; attempt++) {
         let res;
         try {
@@ -1496,7 +1528,7 @@
       const giveUpAfter = Math.max(2, Math.min(4, part.length - 1));
       for (let i = 1; i < part.length; i++) {
         try {
-          const c = await valhallaCall([last, part[i]], ['break', 'break'], mode);
+          const c = await valhallaCall([last, part[i]], ['break', 'break'], mode, info);
           if (out.length && c.length) c.shift();
           out.push(...c);
           last = part[i];
@@ -1525,12 +1557,12 @@
         let seg;
         try {
           if (info.skipThrough) throw Object.assign(new Error('through déjà refusé'), { known: true });
-          seg = await valhallaCall(part, part.map((_, i) => (i === 0 || i === part.length - 1) ? 'break' : 'through'), mode);
+          seg = await valhallaCall(part, part.map((_, i) => (i === 0 || i === part.length - 1) ? 'break' : 'through'), mode, info);
         } catch (e1) {
           if (e1.network) throw e1;
           if (!e1.known) { info.fallback = true; info.lastError = e1.message; }
           try {
-            seg = await valhallaCall(part, part.map(() => 'break'), mode);
+            seg = await valhallaCall(part, part.map(() => 'break'), mode, info);
             if (!e1.known) info.skipThrough = true; // « through » refusé mais « break » accepté : on ne réessaie plus « through »
           } catch (e2) {
             if (e2.network) throw e2;
@@ -1705,6 +1737,7 @@
             const route = buildRouteObject(`${shape.emoji} ${shape.label} · ${Math.round(L)} km · fidélité ${score} %`, coords);
             route.artIdeal = ideal.concat([ideal[0]]);
             route.artScore = score;
+            route.autoFix = true;
             results.push(route);
             // recale la taille des variantes suivantes sur la longueur demandée
             if (k === 0 && L > 0) halfKm *= Math.max(0.6, Math.min(1.6, targetKm / L));
@@ -1740,6 +1773,228 @@
           btn.innerHTML = `<i data-lucide="palette" class="w-4 h-4"></i><span>Dessiner 3 variantes</span>`;
           if (typeof lucide !== 'undefined') lucide.createIcons();
         }
+      }
+    }
+
+    // =========================================================================
+    // REVÊTEMENT : détection des chemins non revêtus + recalcul pour les éviter
+    // =========================================================================
+    const UNPAVED_SURFACES = ['compacted', 'dirt', 'gravel', 'path'];
+
+    async function detectRouteSurfaces(route) {
+      if (!route || !route.coords || route.coords.length < 2 || route.surfaceStatus) return;
+      route.surfaceStatus = 'pending';
+      try {
+        const sample = simplifyForGpx(route.coords, 1500);
+        const res = await fetch('https://valhalla1.openstreetmap.de/trace_attributes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            shape: sample.map(c => ({ lat: c[0], lon: c[1] })),
+            costing: 'bicycle',
+            shape_match: 'map_snap',
+            trace_options: { search_radius: 30, gps_accuracy: 10 },
+            filters: { attributes: ['edge.surface', 'edge.begin_shape_index', 'edge.end_shape_index', 'shape'], action: 'include' }
+          })
+        });
+        if (!res.ok) throw new Error('trace_attributes ' + res.status);
+        const data = await res.json();
+        const shape = decodePolyline6(data.shape || '');
+        if (!shape.length || !Array.isArray(data.edges)) throw new Error('réponse inattendue');
+        const sections = [];
+        let cur = null;
+        for (const e of data.edges) {
+          const bad = UNPAVED_SURFACES.includes(e.surface);
+          const pts = shape.slice(e.begin_shape_index, e.end_shape_index + 1);
+          if (bad && pts.length >= 2) {
+            if (cur) cur.push(...pts.slice(1)); else cur = pts.slice();
+          } else if (cur) { sections.push(cur); cur = null; }
+        }
+        if (cur) sections.push(cur);
+        const kept = sections.map(c => ({ coords: c, km: computePathDistanceKm(c) })).filter(x => x.km >= 0.1);
+        route.unpavedSections = kept.map(x => x.coords);
+        route.unpavedKm = kept.reduce((sum, x) => sum + x.km, 0);
+        route.surfaceStatus = 'done';
+      } catch (e) {
+        route.surfaceStatus = 'error';
+        console.warn('[Revêtement] analyse impossible', e);
+      }
+      if (state.routes[state.activeRouteIndex] === route) displayRouteOnMap(route, { fit: false });
+    }
+
+    function updateRouteSurfaceBox(route) {
+      const box = document.getElementById('route-surface-box');
+      const sum = document.getElementById('route-surface-summary');
+      const fix = document.getElementById('route-surface-fix');
+      const rb = document.getElementById('route-roundabout-line');
+      if (!box || !sum || !route) return;
+      let warn = false, text = 'Analyse du revêtement…';
+      if (route.surfaceStatus === 'done') {
+        if (route.unpavedKm >= 0.1) {
+          const n = route.unpavedSections.length;
+          text = `⚠️ ${route.unpavedKm.toFixed(1)} km non revêtus (${n} tronçon${n > 1 ? 's' : ''}, en marron)`;
+          warn = true;
+        } else {
+          text = '✅ Aucun chemin non revêtu détecté';
+        }
+      } else if (route.surfaceStatus === 'error') {
+        text = 'Revêtement : analyse indisponible';
+      }
+      sum.textContent = text;
+
+      const wrong = (route.wrongWaySections || []).length;
+      if (rb) {
+        if (wrong > 0) {
+          rb.textContent = `🔄 ${wrong} rond-point${wrong > 1 ? 's' : ''} pris à contresens (en rouge)`;
+          rb.classList.remove('hidden');
+        } else {
+          rb.classList.add('hidden');
+        }
+      }
+      if (fix) fix.classList.toggle('hidden', !(warn || wrong > 0));
+      box.className = (warn || wrong > 0)
+        ? 'p-2.5 rounded-2xl bg-amber-50 border border-amber-300'
+        : 'p-2.5 rounded-2xl bg-stone-50 border border-stone-200';
+    }
+
+    // =========================================================================
+    // RONDS-POINTS PRIS À CONTRE-SENS (OpenStreetMap via Overpass)
+    // Le sens légal d'un rond-point est celui du tracé de son anneau dans OSM.
+    // Si l'itinéraire tourne autour du centre dans l'autre sens (souvent sur une piste cyclable périphérique), on le signale.
+    // =========================================================================
+    function buildRingInfo(g) {
+      const lat0 = g.reduce((t, q) => t + q.lat, 0) / g.length;
+      const lon0 = g.reduce((t, q) => t + q.lon, 0) / g.length;
+      const kLat = 110574, kLon = 111320 * Math.cos(lat0 * Math.PI / 180);
+      const xy = g.map(q => [(q.lon - lon0) * kLon, (q.lat - lat0) * kLat]);
+      let area2 = 0;
+      for (let i = 0; i < xy.length - 1; i++) area2 += xy[i][0] * xy[i + 1][1] - xy[i + 1][0] * xy[i][1];
+      const r = xy.reduce((t, q) => t + Math.hypot(q[0], q[1]), 0) / xy.length;
+      return { lat0, lon0, kLat, kLon, r, orient: area2 >= 0 ? 1 : -1 }; // +1 = sens antihoraire
+    }
+
+    function findWrongWayPassages(coords, rings) {
+      const out = [];
+      for (const ring of rings) {
+        const zoneMax = ring.r + 20, zoneMin = Math.max(ring.r * 0.5, ring.r - 10); // bande autour de l'anneau : exclut les routes d'accès
+        let run = null, gap = 0;
+        const runs = [];
+        for (let i = 0; i < coords.length; i++) {
+          const x = (coords[i][1] - ring.lon0) * ring.kLon, y = (coords[i][0] - ring.lat0) * ring.kLat;
+          const d = Math.hypot(x, y);
+          if (d <= zoneMax && d >= zoneMin) {
+            const th = Math.atan2(y, x);
+            if (!run) run = { first: i, last: i, rot: 0, th, dMin: d, dMax: d };
+            else {
+              let dth = th - run.th;
+              while (dth > Math.PI) dth -= 2 * Math.PI;
+              while (dth < -Math.PI) dth += 2 * Math.PI;
+              run.rot += dth; run.th = th; run.last = i;
+              run.dMin = Math.min(run.dMin, d); run.dMax = Math.max(run.dMax, d);
+            }
+            gap = 0;
+          } else if (run && ++gap > 2) { runs.push(run); run = null; gap = 0; }
+        }
+        if (run) runs.push(run);
+        for (const r of runs) {
+          const deg = r.rot * 180 / Math.PI;
+          // un vrai tour du rond-point : au moins 60° à rayon quasi constant, dans le sens opposé à celui de l'anneau
+          if (Math.abs(deg) >= 60 && (r.dMax - r.dMin) <= 15 && deg * ring.orient < 0) {
+            out.push(coords.slice(Math.max(0, r.first - 1), Math.min(coords.length, r.last + 2)));
+          }
+        }
+      }
+      return out;
+    }
+
+    async function detectWrongWayRoundabouts(route) {
+      if (!route || !route.coords || route.coords.length < 2 || route.roundaboutStatus) return;
+      route.roundaboutStatus = 'pending';
+      try {
+        const sample = simplifyForGpx(route.coords, 600);
+        const pts = sample.map(c => `${c[0].toFixed(5)},${c[1].toFixed(5)}`).join(',');
+        const query = `[out:json][timeout:25];way["junction"="roundabout"](around:40,${pts});out geom;`;
+        const res = await fetch('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'data=' + encodeURIComponent(query)
+        });
+        if (!res.ok) throw new Error('Overpass ' + res.status);
+        const data = await res.json();
+        const rings = [];
+        for (const el of (data.elements || [])) {
+          const g = el.geometry;
+          if (!g || g.length < 8) continue;
+          if (haversineKm([g[0].lat, g[0].lon], [g[g.length - 1].lat, g[g.length - 1].lon]) > 0.003) continue; // anneau non fermé : ignoré
+          rings.push(buildRingInfo(g));
+        }
+        route.wrongWaySections = findWrongWayPassages(route.coords, rings);
+        route.roundaboutStatus = 'done';
+      } catch (e) {
+        route.roundaboutStatus = 'error';
+        console.warn('[Ronds-points] analyse impossible', e);
+      }
+      if (state.routes[state.activeRouteIndex] !== route) return;
+      const wrong = (route.wrongWaySections || []).length;
+      if (wrong > 0 && route.autoFix && (route.autoFixCount || 0) < 3) {
+        showToast(`${wrong} rond-point${wrong > 1 ? 's' : ''} à contresens détecté${wrong > 1 ? 's' : ''} : recalcul automatique…`, 4000);
+        await rerouteAvoidingUnpaved(true); // remplace l'itinéraire et relance l'analyse sur le nouveau tracé
+        return;
+      }
+      if (wrong === 0 && (route.autoFixCount || 0) > 0 && !route.autoFixAnnounced) {
+        route.autoFixAnnounced = true;
+        showToast('✅ Ronds-points à contresens évités', 4000);
+      }
+      displayRouteOnMap(route, { fit: false });
+    }
+
+    // Recalcule l'itinéraire en excluant les tronçons non revêtus (points de passage tous les ~1,2 km)
+    async function rerouteAvoidingUnpaved(auto = false) {
+      const route = state.routes[state.activeRouteIndex];
+      const toAvoid = [...(route?.unpavedSections || []), ...(route?.wrongWaySections || [])];
+      if (!route || toAvoid.length === 0) return;
+      const btn = document.getElementById('route-surface-fix');
+      if (btn) { btn.disabled = true; btn.textContent = 'Calcul…'; }
+      try {
+        // exclusions cumulées d'un recalcul à l'autre (40 au plus), 5 points par tronçon à éviter
+        const exclude = [...(route.avoidPoints || [])];
+        toAvoid.forEach(sec => {
+          [0, 0.25, 0.5, 0.75, 1].forEach(f => {
+            const pt = sec[Math.min(sec.length - 1, Math.round((sec.length - 1) * f))];
+            if (pt && exclude.length < 40) exclude.push({ lat: pt[0], lon: pt[1] });
+          });
+        });
+        const nearUnpaved = (c) => toAvoid.some(sec => sec.some(p => haversineKm(p, c) < 0.06));
+
+        const coords = route.coords;
+        const way = [coords[0]];
+        let acc = 0, nextKm = 1.2;
+        for (let i = 1; i < coords.length - 1; i++) {
+          acc += haversineKm(coords[i - 1], coords[i]);
+          if (acc >= nextKm) {
+            nextKm += 1.2;
+            if (!nearUnpaved(coords[i])) way.push(coords[i]);
+          }
+        }
+        way.push(coords[coords.length - 1]);
+
+        const info = { skipped: 0, exclude };
+        const newCoords = await fetchValhallaArt(way, state.loopRoutingMode, info);
+        if (newCoords.length < 10) throw new Error('aucun tracé trouvé');
+        const baseName = String(route.name || 'Itinéraire').replace(/ · (sans chemin|corrigé)$/, '');
+        const updated = buildRouteObject(`${baseName} · corrigé`, newCoords);
+        if (route.artIdeal) { updated.artIdeal = route.artIdeal; updated.artScore = route.artScore; }
+        updated.autoFix = route.autoFix;
+        updated.avoidPoints = exclude;
+        updated.autoFixCount = (route.autoFixCount || 0) + 1;
+        state.routes[state.activeRouteIndex] = updated;
+        displayRouteOnMap(updated, { fit: false });
+        if (!auto) showToast('Itinéraire recalculé en évitant les points signalés', 4000);
+      } catch (e) {
+        console.warn('[Revêtement] recalcul impossible', e);
+        showToast(`Recalcul impossible : ${e.message || 'erreur'}`, 5000);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Éviter'; }
       }
     }
 
@@ -1944,6 +2199,16 @@
         L.polyline(chunk, { color: chunkRidden ? '#f59e0b' : '#10b981', weight: 5, opacity: 0.95, interactive: false }).addTo(routeLayerGroup);
       }
 
+      // Ronds-points pris à contresens : rouge pointillé
+      (route.wrongWaySections || []).forEach(sec => {
+        if (sec && sec.length > 1) L.polyline(sec, { color: '#dc2626', weight: 8, opacity: 0.95, dashArray: '3, 6', interactive: false }).addTo(routeLayerGroup);
+      });
+
+      // Chemins non revêtus détectés : marron pointillé
+      (route.unpavedSections || []).forEach(sec => {
+        if (sec && sec.length > 1) L.polyline(sec, { color: '#92400e', weight: 7, opacity: 0.95, dashArray: '4, 6', interactive: false }).addTo(routeLayerGroup);
+      });
+
       // Boucle dessin : forme idéale en pointillés violets
       if (route.artIdeal && route.artIdeal.length > 2) {
         L.polyline(route.artIdeal, { color: '#a21caf', weight: 3, opacity: 0.85, dashArray: '2, 8', interactive: false }).addTo(routeLayerGroup);
@@ -1967,6 +2232,9 @@
       renderRouteClimbsOverlay(route);
       if (opts.fit !== false) fitMapToActiveRoute(coords);
       renderRouteCard(route);
+      updateRouteSurfaceBox(route);
+      detectRouteSurfaces(route); // une seule fois par itinéraire, en arrière-plan
+      detectWrongWayRoundabouts(route);
     }
 
     function renderRouteClimbsOverlay(route) {
@@ -2170,6 +2438,7 @@
       if (!route) return;
       const reversedCoords = [...route.coords].reverse();
       const updated = buildRouteObject(route.name + ' (Inversé)', reversedCoords);
+      updated.autoFix = route.autoFix;
       state.routes[state.activeRouteIndex] = updated;
       displayRouteOnMap(updated);
       showToast('Sens de l’itinéraire inversé');
@@ -2181,9 +2450,16 @@
       for (let i = 1; i < coords.length; i++) {
         if (result.length >= 2) {
           const prev = result[result.length - 2];
-          if (haversineKm(prev, coords[i]) < 0.035) {
-            result.pop();
-            continue;
+          const last = result[result.length - 1];
+          // vrai aller-retour : on revient presque au même endroit ET le cap s'inverse (≈ 180°).
+          // Sans cette condition, les ronds-points et virages serrés (rayon < 35 m) étaient « nettoyés » à tort.
+          if (haversineKm(prev, coords[i]) < 0.035 && haversineKm(prev, last) > 0.002) {
+            const b1 = bearingDeg(prev, last), b2 = bearingDeg(last, coords[i]);
+            const turn = Math.abs(((b2 - b1 + 540) % 360) - 180);
+            if (turn > 135) {
+              result.pop();
+              continue;
+            }
           }
         }
         result.push(coords[i]);
@@ -2244,11 +2520,11 @@
       return coords.filter((_, i) => keep[i] === 1);
     }
 
-    function simplifyForGpx(coords, maxPts = 3000) {
-      let out = coords, eps = 1.5;
-      for (let k = 0; k < 10 && out.length > maxPts; k++) {
+    function simplifyForGpx(coords, maxPts = 5000) {
+      let out = coords, eps = 0.6; // tolérance fine au départ : les ronds-points et virages serrés gardent leur forme
+      for (let k = 0; k < 12 && out.length > maxPts; k++) {
         out = simplifyPathMeters(coords, eps);
-        eps *= 1.8;
+        eps *= 1.6;
       }
       return out;
     }
