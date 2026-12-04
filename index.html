@@ -141,20 +141,6 @@
         <span>Tracer</span>
       </button>
 
-      <!-- Toggle visibilité traces déjà roulées -->
-      <button id="btn-ridden-visibility" onclick="cycleRiddenVisibility()"
-        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
-        <i data-lucide="eye" class="w-3.5 h-3.5 text-violet-600"></i>
-        <span id="ridden-vis-label">Traces : Masquées</span>
-      </button>
-
-      <!-- Toggle visibilité Segments Strava -->
-      <button id="btn-segments-visibility" type="button" onclick="toggleStravaSegmentsLayer()"
-        class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
-        <i data-lucide="flag" class="w-3.5 h-3.5 text-[#fc5200]"></i>
-        <span id="segments-vis-label">Segments : Masqués (0)</span>
-      </button>
-
       <!-- Position GPS -->
       <button id="btn-gps-locate" type="button" onclick="event.stopPropagation(); centerOnUserGps();"
         class="shrink-0 flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl shadow-sm hover:bg-slate-50 transition">
@@ -181,6 +167,16 @@
       class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
       <i data-lucide="camera" class="w-4 h-4 text-sky-600 shrink-0"></i>
       <span id="btn-streetview-label">Street View sur le parcours</span>
+    </button>
+    <button id="btn-ridden-visibility" type="button" onclick="cycleRiddenVisibility()"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="eye" class="w-4 h-4 text-violet-600 shrink-0"></i>
+      <span id="ridden-vis-label">Traces : Masquées</span>
+    </button>
+    <button id="btn-segments-visibility" type="button" onclick="toggleStravaSegmentsLayer()"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="flag" class="w-4 h-4 text-[#fc5200] shrink-0"></i>
+      <span id="segments-vis-label">Segments : Masqués (0)</span>
     </button>
 
     <button id="btn-tiles-visibility" onclick="toggleTilesLayer(); closeMoreMenu();"
@@ -1375,7 +1371,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-05-j';
+    const APP_VERSION = '2026-12-05-k';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
