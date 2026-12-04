@@ -1374,7 +1374,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-05-h';
+    const APP_VERSION = '2026-12-05-i';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -2493,25 +2493,89 @@
       return res;
     }
 
+    // Supprime les allers-retours de toute longueur : une portion du tracé qui repart vers le point d'où elle venait
+    // en REPASSANT PAR LA MÊME ROUTE (à moins de 20 m), ex. impasse, branche de rond-point, tronçon parcouru dans les deux sens.
+    // Ne touche ni aux tours de rond-point ni aux épingles larges : leurs deux moitiés sont bien plus éloignées l'une de l'autre.
+    function removeRetracedExcursions(coords, maxLenM = 3000) {
+      const n = coords.length;
+      if (n < 10) return coords;
+      const cum = [0];
+      for (let i = 1; i < n; i++) cum.push(cum[i - 1] + haversineKm(coords[i - 1], coords[i]) * 1000);
+      const total = cum[n - 1];
+      const kx = 111320 * Math.cos(coords[0][0] * Math.PI / 180), ky = 110574;
+      const xy = coords.map(c => [(c[1] - coords[0][1]) * kx, (c[0] - coords[0][0]) * ky]);
+
+      const CELL = 20, grid = new Map();
+      xy.forEach((p, idx) => {
+        const key = Math.floor(p[0] / CELL) + ',' + Math.floor(p[1] / CELL);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(idx);
+      });
+
+      const distToPolyline = (p, a, b) => {           // distance de p à la ligne brisée xy[a..b]
+        let best = Infinity;
+        for (let k = a; k < b; k++) {
+          const dx = xy[k + 1][0] - xy[k][0], dy = xy[k + 1][1] - xy[k][1], l2 = dx * dx + dy * dy;
+          const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - xy[k][0]) * dx + (p[1] - xy[k][1]) * dy) / l2));
+          best = Math.min(best, Math.hypot(p[0] - (xy[k][0] + t * dx), p[1] - (xy[k][1] + t * dy)));
+        }
+        return best;
+      };
+      const share = (from, to, a, b) => {              // part des points de [from..to] situés à moins de 20 m de [a..b]
+        const step = Math.max(1, Math.floor((to - from) / 60));
+        let ok = 0, tot = 0;
+        for (let k = from; k <= to; k += step) { tot++; if (distToPolyline(xy[k], a, b) <= 20) ok++; }
+        return tot ? ok / tot : 0;
+      };
+      const isRetrace = (i, j) => {
+        let kF = i, dmax = 0;
+        for (let k = i; k <= j; k++) {
+          const d = Math.hypot(xy[k][0] - xy[i][0], xy[k][1] - xy[i][1]);
+          if (d > dmax) { dmax = d; kF = k; }
+        }
+        if (dmax < 10 || kF <= i + 1 || kF >= j - 1) return false;
+        return share(kF, j, i, kF) >= 0.9 && share(i, kF, kF, j) >= 0.9;
+      };
+
+      const res = [];
+      let i = 0;
+      while (i < n) {
+        res.push(coords[i]);
+        let jBest = -1;
+        const cx = Math.floor(xy[i][0] / CELL), cy = Math.floor(xy[i][1] / CELL);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+          for (const j of (grid.get((cx + dx) + ',' + (cy + dy)) || [])) {
+            if (j <= i + 3 || j <= jBest) continue;
+            const len = cum[j] - cum[i];
+            if (len < 30 || len > maxLenM || len > 0.7 * total) continue;   // pas plus de 70 % du parcours
+            if (Math.hypot(xy[j][0] - xy[i][0], xy[j][1] - xy[i][1]) > 15) continue;
+            if (isRetrace(i, j)) jBest = j;
+          }
+        }
+        i = jBest > 0 ? jBest : i + 1;
+      }
+      return res;
+    }
+
+    // Supprime les allers-retours : quand le tracé revient sur ses pas (demi-tour ≥ 107° vers un point situé à moins de 35 m
+    // de celui d'avant), on retire les points de l'aller, un par un, tant que le retour suit l'aller.
+    // Les arcs réguliers (ronds-points, virages) ne sont jamais touchés : leurs changements de cap sont faibles à chaque pas.
     function cleanOutAndBacksFromCoords(coords) {
       if (coords.length < 10) return coords;
       const result = [coords[0]];
       for (let i = 1; i < coords.length; i++) {
-        if (result.length >= 2) {
+        const c = coords[i];
+        while (result.length >= 2) {
           const prev = result[result.length - 2];
           const last = result[result.length - 1];
-          // vrai aller-retour : on revient presque au même endroit ET le cap s'inverse (≈ 180°).
-          // Sans cette condition, les ronds-points et virages serrés (rayon < 35 m) étaient « nettoyés » à tort.
-          if (haversineKm(prev, coords[i]) < 0.035 && haversineKm(prev, last) > 0.002) {
-            const b1 = bearingDeg(prev, last), b2 = bearingDeg(last, coords[i]);
+          if (haversineKm(prev, c) < 0.035 && haversineKm(prev, last) > 0.002) {
+            const b1 = bearingDeg(prev, last), b2 = bearingDeg(last, c);
             const turn = Math.abs(((b2 - b1 + 540) % 360) - 180);
-            if (turn > 135) {
-              result.pop();
-              continue;
-            }
+            if (turn > 107) { result.pop(); continue; }
           }
+          break;
         }
-        result.push(coords[i]);
+        result.push(c);
       }
       return result;
     }
@@ -2519,11 +2583,24 @@
     function cleanActiveRouteOutAndBacks() {
       const route = state.routes[state.activeRouteIndex];
       if (!route) return;
-      const cleaned = cleanOutAndBacksFromCoords(route.coords);
+      // 1) tronçons parcourus à l'aller puis au retour sur la même route  2) retours partiels  3) petites antennes (jusqu'à 300 m)
+      const cleaned = removeShortSpurs(cleanOutAndBacksFromCoords(removeRetracedExcursions(route.coords)), 300);
+      const before = computePathDistanceKm(route.coords);
+      const after = computePathDistanceKm(cleaned);
+      const removedKm = before - after;
+      if (cleaned.length === route.coords.length || removedKm < 0.01) {
+        showToast('Aucun aller-retour détecté sur ce parcours');
+        return;
+      }
+      if (after < 0.3 * before) {
+        showToast('Ce parcours est presque entièrement un aller-retour : rien n\'a été supprimé', 5000);
+        return;
+      }
       const updated = buildRouteObject(route.name, cleaned);
+      if (route.artIdeal) { updated.artIdeal = route.artIdeal; updated.artScore = route.artScore; }
       state.routes[state.activeRouteIndex] = updated;
       displayRouteOnMap(updated);
-      showToast('Allers-retours nettoyés');
+      showToast(`Allers-retours supprimés : −${removedKm.toFixed(2)} km`);
     }
 
     function deleteActiveRoute() {
