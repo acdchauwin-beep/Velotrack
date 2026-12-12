@@ -542,6 +542,29 @@
         </div>
       </div>
 
+      <!-- Bloc heure de départ : meilleur moment selon la météo -->
+      <div id="route-departure-box" class="p-3 rounded-2xl bg-sky-50/80 border border-sky-200 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-sky-900 flex items-center gap-1.5">
+            <i data-lucide="clock" class="w-3.5 h-3.5 text-sky-700 shrink-0"></i> Heure de départ
+          </span>
+          <label class="flex items-center gap-1 text-[10px] font-bold text-sky-900">
+            Vitesse
+            <input id="route-speed-input" type="number" inputmode="numeric" min="12" max="40" value="25" onchange="updateAvgSpeed(this.value)"
+              class="w-12 px-1 py-0.5 rounded-lg border border-sky-200 bg-white text-center text-[11px] font-extrabold" />
+            km/h
+          </label>
+        </div>
+        <div id="route-departure-best" class="text-[11px] font-extrabold text-sky-950">Analyse de la météo…</div>
+        <div id="route-departure-chart" class="flex items-end gap-[2px] overflow-x-auto pb-0.5" style="min-height:58px"></div>
+        <div id="route-departure-detail" class="text-[10px] font-medium text-sky-900/90"></div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="setDepartureTs(null)" class="px-2.5 py-1 rounded-full bg-white border border-sky-200 text-[10px] font-extrabold text-sky-800">Maintenant</button>
+          <button type="button" onclick="setDepartureBest()" class="px-2.5 py-1 rounded-full bg-sky-600 text-[10px] font-extrabold text-white shadow-sm">Meilleur moment</button>
+          <span class="ml-auto text-[9px] text-sky-800/80">barre = note /100 · touchez pour choisir l'heure</span>
+        </div>
+      </div>
+
       <!-- Bloc Analyse Vent Favorable / Latéral / Défavorable -->
       <div class="p-2.5 rounded-2xl bg-sky-50/80 border border-sky-200/90 space-y-2">
         <div class="flex items-center justify-between gap-2">
@@ -719,6 +742,9 @@
     let customOriginMarker = null;
     let userLocationMarker = null;
     let currentWeather = { windSpeedKmh: 12, windFromDeg: 225, windDirLabel: 'SO', rainProbMax: 0, rainMmNow: 0 };
+    let departureTs = null;      // heure de départ choisie (ms, heure locale du lieu) ; null = maintenant
+    let routeForecast = null;    // prévisions horaires du lieu de départ
+    let avgSpeedKmh = 25;
 
     // =========================================================================
     // UTILITAIRES GÉOGRAPHIQUES & INTERFACE
@@ -1088,6 +1114,7 @@
     // MÉTÉO (VENT & RISQUE DE PLUIE OPEN-METEO)
     // =========================================================================
     async function refreshWindFromCurrentCenter() {
+      departureTs = null; // la pastille / le GPS rétablissent les conditions actuelles
       const center = map ? map.getCenter() : { lat: CAMBRAI_COORDS[0], lng: CAMBRAI_COORDS[1] };
       try {
         const url = `https://api.open-meteo.com/v1/forecast?latitude=${center.lat.toFixed(4)}&longitude=${center.lng.toFixed(4)}&current=wind_speed_10m,wind_direction_10m,precipitation&hourly=precipitation_probability&forecast_hours=4&wind_speed_unit=kmh`;
@@ -1118,13 +1145,243 @@
       const arrowEl = document.getElementById('wind-arrow-badge');
       const rainEl = document.getElementById('rain-pill-badge');
       if (speedEl) speedEl.textContent = `${currentWeather.windSpeedKmh} km/h`;
-      if (dirEl) dirEl.textContent = `Vent ${currentWeather.windDirLabel} → vers ${degToCompassFr((currentWeather.windFromDeg + 180) % 360)}`;
+      if (dirEl) dirEl.textContent = `Vent ${currentWeather.windDirLabel} → vers ${degToCompassFr((currentWeather.windFromDeg + 180) % 360)}${departureTs !== null ? ' · à ' + fmtHour(departureTs) : ''}`;
       if (arrowEl) arrowEl.style.transform = `rotate(${(currentWeather.windFromDeg + 180 - 45 + 360) % 360}deg)`;
       if (rainEl) {
         rainEl.textContent = `💧 ${currentWeather.rainProbMax}%`;
         rainEl.className = currentWeather.rainProbMax >= 50
           ? 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700'
           : 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600';
+      }
+    }
+
+    // =========================================================================
+    // HEURE DE DÉPART & MÉTÉO : trouver le moment le plus favorable pour partir
+    // =========================================================================
+    const FORECAST_HOURS = 30;
+
+    // « 2026-12-12T14:00 » (heure locale du lieu) → ms, en encodant l'heure locale comme si elle était UTC
+    function localEpoch(str) {
+      const m = String(str).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+      return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)) : NaN;
+    }
+    function fmtHour(ms) {
+      const d = new Date(ms), mm = d.getUTCMinutes();
+      return `${String(d.getUTCHours()).padStart(2, '0')}h${mm ? String(mm).padStart(2, '0') : ''}`;
+    }
+    function fmtDayHour(ms, nowMs) {
+      const d = new Date(ms), n = new Date(nowMs);
+      const diff = Math.round((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate())) / 86400000);
+      const day = diff === 0 ? 'auj.' : diff === 1 ? 'demain' : d.toLocaleDateString('fr-FR', { weekday: 'short', timeZone: 'UTC' });
+      return `${day} ${fmtHour(ms)}`;
+    }
+
+    let forecastInFlight = null; // évite les appels simultanés identiques
+    async function fetchRouteForecast(lat, lon) {
+      const q = (v) => (Math.round(v / 0.05) * 0.05).toFixed(2);
+      const key = `${q(lat)},${q(lon)}`;
+      if (routeForecast && routeForecast.key === key && Date.now() - routeForecast.fetchedAt < 30 * 60 * 1000) return routeForecast;
+      if (forecastInFlight && forecastInFlight.key === key) return forecastInFlight.promise;
+      const promise = downloadForecast(lat, lon, key);
+      forecastInFlight = { key, promise };
+      try { return await promise; } finally { if (forecastInFlight && forecastInFlight.promise === promise) forecastInFlight = null; }
+    }
+
+    async function downloadForecast(lat, lon, key) {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+        `&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
+        `&daily=sunrise,sunset&wind_speed_unit=kmh&timezone=auto&forecast_days=3`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Open-Meteo ' + res.status);
+      const data = await res.json();
+      const h = data.hourly;
+      if (!h || !h.time || h.time.length < 6) throw new Error('prévisions vides');
+      const hours = h.time.map((t, i) => ({
+        ms: localEpoch(t),
+        temp: Number(h.temperature_2m[i] ?? 10), pop: Number(h.precipitation_probability[i] ?? 0), rain: Number(h.precipitation[i] ?? 0),
+        wind: Number(h.wind_speed_10m[i] ?? 0), dir: Number(h.wind_direction_10m[i] ?? 0), gust: Number(h.wind_gusts_10m[i] ?? 0)
+      }));
+      const sun = {};
+      ((data.daily && data.daily.time) || []).forEach((d, i) => { sun[d] = { rise: localEpoch(data.daily.sunrise[i]), set: localEpoch(data.daily.sunset[i]) }; });
+      routeForecast = { key, fetchedAt: Date.now(), hours, sun, offset: Number(data.utc_offset_seconds || 0) };
+      return routeForecast;
+    }
+
+    const forecastNowMs = (fc) => Date.now() + fc.offset * 1000;
+
+    // Conditions à un instant donné (interpolation entre deux heures ; le vent est interpolé en vecteur)
+    function wxAt(fc, ms) {
+      const hs = fc.hours;
+      const pos = (ms - hs[0].ms) / 3600000;
+      const i = Math.max(0, Math.min(hs.length - 2, Math.floor(pos)));
+      const f = Math.max(0, Math.min(1, pos - i));
+      const a = hs[i], b = hs[i + 1];
+      const lerp = (x, y) => x + (y - x) * f;
+      const rad = Math.PI / 180;
+      const ux = lerp(a.wind * Math.sin(a.dir * rad), b.wind * Math.sin(b.dir * rad));
+      const uy = lerp(a.wind * Math.cos(a.dir * rad), b.wind * Math.cos(b.dir * rad));
+      return {
+        temp: lerp(a.temp, b.temp), pop: lerp(a.pop, b.pop), rain: a.rain,
+        wind: Math.hypot(ux, uy), dir: (Math.atan2(ux, uy) / rad + 360) % 360, gust: lerp(a.gust, b.gust)
+      };
+    }
+
+    // Points du parcours tous les ~1 km avec le cap de marche et la longueur représentée
+    function routeSamples(route) {
+      if (route._samples) return route._samples;
+      const c = route.coords, cum = [0];
+      for (let i = 1; i < c.length; i++) cum.push(cum[i - 1] + haversineKm(c[i - 1], c[i]));
+      const total = cum[cum.length - 1];
+      const at = (km) => {
+        const k = Math.max(0, Math.min(total, km));
+        let lo = 0, hi = cum.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < k) lo = mid + 1; else hi = mid; }
+        const i = Math.max(1, lo), seg = (cum[i] - cum[i - 1]) || 1e-9, t = Math.max(0, Math.min(1, (k - cum[i - 1]) / seg));
+        return [c[i - 1][0] + (c[i][0] - c[i - 1][0]) * t, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * t];
+      };
+      const samples = [];
+      for (let km = 0; km < total; km += 1) {
+        const len = Math.min(1, total - km);
+        const mid = km + len / 2;
+        const p = at(mid - 0.1), q = at(mid + 0.1);
+        samples.push({ km: mid, len, hdg: bearingDeg(p, q) });
+      }
+      route._samples = { list: samples, total };
+      return route._samples;
+    }
+
+    // Note 0-100 d'un départ : pluie, effort dû au vent (face / dos), rafales, température, nuit
+    function scoreDeparture(sp, startMs, speed, fc) {
+      let wSum = 0, effort = 0, temp = 0, pop = 0, rainMm = 0, gust = 0, dark = 0, head = 0, wind = 0;
+      for (const s of sp.list) {
+        const t = startMs + (s.km / speed) * 3600000;
+        const w = wxAt(fc, t);
+        const h = w.wind * Math.cos((s.hdg - w.dir) * Math.PI / 180);          // > 0 : vent de face
+        const rel = Math.max(0.3, (speed + h) / speed);
+        effort += rel * rel * s.len;                                             // puissance aéro ∝ (v + vent)²
+        temp += w.temp * s.len; pop += w.pop * s.len; wind += w.wind * s.len; head += h * s.len;
+        rainMm += w.rain * (s.len / speed);
+        gust = Math.max(gust, w.gust);
+        const day = fc.sun[new Date(t).toISOString().slice(0, 10)];
+        if (day && (t < day.rise || t > day.set)) dark += s.len;
+        wSum += s.len;
+      }
+      const E = effort / wSum, avgTemp = temp / wSum, avgPop = pop / wSum, darkPct = dark / wSum;
+      const pen = {
+        rain: Math.min(45, 0.3 * avgPop + 12 * rainMm),
+        wind: Math.min(35, (E - 1) * 60),
+        gust: gust > 60 ? 20 : gust > 45 ? 10 : gust > 35 ? 4 : 0,
+        temp: avgTemp < 14 ? Math.min(25, (14 - avgTemp) * 1.6) : avgTemp > 25 ? Math.min(25, (avgTemp - 25) * 2.2) : 0,
+        dark: darkPct * 50
+      };
+      const score = Math.max(0, Math.min(100, Math.round(100 - pen.rain - pen.wind - pen.gust - pen.temp - pen.dark)));
+      return { score, pen, E, avgTemp, avgPop, avgWind: wind / wSum, avgHead: head / wSum, rainMm, gust, darkPct, durationH: sp.total / speed };
+    }
+
+    function describeDeparture(r) {
+      const parts = [`${Math.round(r.avgTemp)} °C`, `pluie ${Math.round(r.avgPop)} %`];
+      parts.push(`vent ${Math.round(r.avgWind)} km/h${r.E > 1.05 ? ` (effort +${Math.round((r.E - 1) * 100)} %)` : ''}`);
+      if (r.darkPct > 0.05) parts.push(`${Math.round(r.darkPct * 100)} % de nuit`);
+      return parts.join(' · ');
+    }
+
+    function computeDepartureOptions(route, fc) {
+      const sp = routeSamples(route);
+      const nowMs = forecastNowMs(fc);
+      const firstHour = Math.ceil(nowMs / 3600000) * 3600000;
+      const starts = [nowMs];
+      for (let k = 0; k < FORECAST_HOURS - 1; k++) { const t = firstHour + k * 3600000; if (t - nowMs > 60000) starts.push(t); }
+      return starts.map(ms => Object.assign({ ms }, scoreDeparture(sp, ms, avgSpeedKmh, fc)));
+    }
+
+    // Applique la météo de l'heure de départ choisie (vent au milieu de la sortie, pluie maximale pendant la sortie)
+    function applyDepartureWeather(route, opts = {}) {
+      const fc = routeForecast;
+      if (!fc || departureTs === null || !route || !route.coords) return;
+      const sp = routeSamples(route);
+      const durMs = (sp.total / avgSpeedKmh) * 3600000;
+      const w = wxAt(fc, departureTs + durMs / 2);
+      let maxPop = 0, rain = 0;
+      for (let t = departureTs; t <= departureTs + durMs + 1; t += 1800000) {
+        const x = wxAt(fc, t);
+        maxPop = Math.max(maxPop, x.pop);
+        rain += x.rain * 0.5;
+      }
+      currentWeather = {
+        windSpeedKmh: Math.round(w.wind), windFromDeg: Math.round(w.dir), windDirLabel: degToCompassFr(w.dir),
+        rainProbMax: Math.round(maxPop), rainMmNow: rain
+      };
+      updateWeatherUi();
+    }
+
+    function setDepartureTs(ms) {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      if (ms === null || ms === undefined) { refreshWindFromCurrentCenter(); return; } // retour aux conditions actuelles
+      departureTs = ms;
+      applyDepartureWeather(route);
+      displayRouteOnMap(route, { fit: false });
+    }
+
+    function setDepartureBest() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route || !routeForecast) return;
+      const opts = computeDepartureOptions(route, routeForecast);
+      const best = opts.reduce((a, b) => (b.score > a.score ? b : a), opts[0]);
+      if (best === opts[0]) { setDepartureTs(null); } else { setDepartureTs(best.ms); }
+    }
+
+    function updateAvgSpeed(v) {
+      avgSpeedKmh = Math.max(12, Math.min(40, Number(v) || 25));
+      safeSetItem('velotrack_speed_v1', String(avgSpeedKmh), 'la vitesse moyenne');
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      if (departureTs !== null) { applyDepartureWeather(route); displayRouteOnMap(route, { fit: false }); }
+      else renderDepartureBox(route);
+    }
+
+    async function renderDepartureBox(route) {
+      const bestEl = document.getElementById('route-departure-best');
+      const chart = document.getElementById('route-departure-chart');
+      const detail = document.getElementById('route-departure-detail');
+      const speedEl = document.getElementById('route-speed-input');
+      if (!bestEl || !chart || !detail || !route || !route.coords || route.coords.length < 2) return;
+      if (speedEl && document.activeElement !== speedEl) speedEl.value = avgSpeedKmh;
+      if (!chart.innerHTML) bestEl.textContent = 'Analyse de la météo…';
+      try {
+        const fc = await fetchRouteForecast(route.coords[0][0], route.coords[0][1]);
+        if (state.routes[state.activeRouteIndex] !== route) return;
+        const opts = computeDepartureOptions(route, fc);
+        const nowMs = forecastNowMs(fc);
+        const best = opts.reduce((a, b) => (b.score > a.score ? b : a), opts[0]);
+        const selIdx = departureTs === null ? 0 : Math.max(0, opts.findIndex(o => o.ms === departureTs));
+        const sel = opts[selIdx];
+
+        const BAR_MAX = 44;
+        chart.innerHTML = opts.map((o, idx) => {
+          const h = Math.max(4, Math.round(o.score / 100 * BAR_MAX));
+          const color = o.score >= 75 ? '#16a34a' : o.score >= 55 ? '#84cc16' : o.score >= 35 ? '#f59e0b' : '#ef4444';
+          const hh = new Date(o.ms).getUTCHours();
+          const label = idx === 0 ? 'Mnt' : (hh % 3 === 0 ? String(hh) : '');
+          const ring = idx === selIdx ? 'box-shadow:0 0 0 2px #0369a1;' : (o === best ? 'box-shadow:0 0 0 2px #facc15;' : '');
+          const sep = (idx > 0 && hh === 0) ? 'border-left:1px solid #94a3b8;padding-left:2px;' : '';
+          return `<button type="button" onclick="setDepartureTs(${idx === 0 ? 'null' : o.ms})" title="${fmtDayHour(o.ms, nowMs)} — note ${o.score}/100" ` +
+            `style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;flex:0 0 auto;width:${idx === 0 ? 16 : 11}px;${sep}">` +
+            `<span style="display:block;width:9px;height:${h}px;background:${color};border-radius:3px 3px 0 0;${ring}"></span>` +
+            `<span style="font-size:8px;line-height:10px;height:10px;color:#64748b;">${label}</span></button>`;
+        }).join('');
+
+        const dur = best.durationH, hDur = Math.floor(dur), mDur = Math.round((dur - hDur) * 60);
+        const durTxt = `${hDur} h ${String(mDur).padStart(2, '0')}`;
+        bestEl.textContent = best === opts[0]
+          ? `⭐ Partir maintenant est le meilleur moment (${best.score}/100) — durée ≈ ${durTxt} à ${avgSpeedKmh} km/h`
+          : `⭐ Meilleur départ : ${fmtDayHour(best.ms, nowMs)} (${best.score}/100) — maintenant : ${opts[0].score}/100`;
+        detail.textContent = `${selIdx === 0 && departureTs === null ? 'Maintenant' : fmtDayHour(sel.ms, nowMs)} : ${describeDeparture(sel)}`;
+      } catch (e) {
+        console.warn('[Départ] prévisions indisponibles', e);
+        bestEl.textContent = 'Prévisions indisponibles (vérifiez la connexion)';
+        chart.innerHTML = '';
+        detail.textContent = '';
       }
     }
 
@@ -1371,7 +1628,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-05-k';
+    const APP_VERSION = '2026-12-12-l';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -2204,6 +2461,8 @@
       const coords = route.coords;
       if (!coords || coords.length < 2) return;
 
+      if (departureTs !== null) applyDepartureWeather(route); // vent / pluie de l'heure de départ choisie
+
       // Recalcule les segments (certains ont pu être importés après la création de l'itinéraire)
       route.matchedSegments = detectStravaSegmentsAlongRoute(coords);
 
@@ -2264,6 +2523,7 @@
       if (opts.fit !== false) fitMapToActiveRoute(coords);
       renderRouteCard(route);
       updateRouteSurfaceBox(route);
+      renderDepartureBox(route);
       detectRouteSurfaces(route); // une seule fois par itinéraire, en arrière-plan
       detectWrongWayRoundabouts(route);
     }
@@ -2379,6 +2639,11 @@
       // Pluie
       const pRain = currentWeather.rainProbMax;
       document.getElementById('route-rain-title').textContent = `Risque de pluie : ${pRain}%`;
+      const rainDetail = document.getElementById('route-rain-detail');
+      if (rainDetail) {
+        const dEnd = departureTs !== null ? departureTs + (routeSamples(route).total / avgSpeedKmh) * 3600000 : null;
+        rainDetail.textContent = departureTs !== null ? `Pendant la sortie (${fmtHour(departureTs)} – ${fmtHour(dEnd)})` : 'Prévision sur les 3 prochaines heures';
+      }
       document.getElementById('route-rain-badge').textContent = pRain >= 60 ? 'Pluie probable' : pRain >= 30 ? 'Risque modéré' : 'Temps sec';
 
       // Légende
@@ -3545,6 +3810,7 @@
     }
 
     function loadPersistedData() {
+      try { const v = Number(localStorage.getItem('velotrack_speed_v1')); if (v >= 12 && v <= 40) avgSpeedKmh = v; } catch (e) { /* stockage indisponible */ }
       // Chaque lecture est indépendante : une donnée corrompue n'empêche plus de charger les autres
       const readJson = (key) => {
         try {
