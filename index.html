@@ -852,6 +852,8 @@
     // =========================================================================
     // INITIALISATION DE LA CARTE & FONDS DE CARTE SANS CLÉ API
     // =========================================================================
+    const BASEMAP_ORDER = ['osmfr', 'osm', 'cyclosm', 'topo', 'esri'];
+
     function applyBasemapLayer(mode) {
       if (!map) return;
       if (baseTileLayer) {
@@ -860,15 +862,19 @@
       const configs = {
         osmfr: {
           url: 'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
-          options: { subdomains: 'abc', maxZoom: 19, attribution: '&copy; OpenStreetMap France' }
+          options: { subdomains: 'abc', maxZoom: 19, attribution: 'données &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL) · rendu <a href="https://www.openstreetmap.fr" target="_blank" rel="noopener">OpenStreetMap France</a>' }
         },
         osm: {
           url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          options: { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }
+          options: { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' }
         },
         cyclosm: {
           url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
-          options: { subdomains: 'abc', maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CyclOSM' }
+          options: { subdomains: 'abc', maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · <a href="https://www.cyclosm.org" target="_blank" rel="noopener">CyclOSM</a> (hébergé par OpenStreetMap France)' }
+        },
+        esri: {
+          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+          options: { maxZoom: 19, attribution: 'Tiles &copy; Esri — Source : Esri, DeLorme, NAVTEQ, OpenStreetMap contributors' }
         },
         topo: {
           url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
@@ -885,7 +891,7 @@
         tileErrors++;
         // Bascule automatique seulement si ce fond est toujours actif et qu'aucune tuile ne charge
         if (tileErrors === 6 && layer === baseTileLayer) {
-          const order = ['osmfr', 'osm', 'cyclosm', 'topo'];
+          const order = BASEMAP_ORDER;
           const next = order[(order.indexOf(mode) + 1) % order.length];
           state.basemapMode = next;
           applyBasemapLayer(next);
@@ -898,13 +904,15 @@
         osmfr: 'Fond de carte : OSM France (actif)',
         osm: 'Fond de carte : OpenStreetMap (actif)',
         cyclosm: 'Fond de carte : CyclOSM (actif)',
-        topo: 'Fond de carte : OpenTopoMap relief (actif)'
+        topo: 'Fond de carte : OpenTopoMap relief (actif)',
+        esri: 'Fond de carte : Esri Rues (secours, actif)'
       };
       if (labelEl) labelEl.textContent = labels[mode] || labels.osmfr;
+      safeSetItem('velotrack_basemap_v1', mode, 'le fond de carte'); // le choix (ou la bascule automatique) est conservé au prochain lancement
     }
 
     function switchBaseLayer() {
-      const order = ['osmfr', 'osm', 'cyclosm', 'topo'];
+      const order = BASEMAP_ORDER;
       const next = order[(order.indexOf(state.basemapMode) + 1) % order.length];
       state.basemapMode = next;
       applyBasemapLayer(next);
@@ -912,7 +920,8 @@
         osmfr: 'Carte OSM France',
         osm: 'Carte OpenStreetMap',
         cyclosm: 'Carte CyclOSM',
-        topo: 'Carte OpenTopoMap (relief)'
+        topo: 'Carte OpenTopoMap (relief)',
+        esri: 'Carte Esri Rues (secours)'
       };
       showToast(`${names[state.basemapMode]} activée`);
     }
@@ -925,6 +934,11 @@
       });
       L.control.zoom({ position: 'bottomright' }).addTo(map);
 
+      // dernier fond de carte qui fonctionnait (choisi à la main ou après une bascule automatique)
+      try {
+        const saved = localStorage.getItem('velotrack_basemap_v1');
+        if (BASEMAP_ORDER.includes(saved)) state.basemapMode = saved;
+      } catch (e) { /* stockage indisponible */ }
       applyBasemapLayer(state.basemapMode);
 
       tilesLayerGroup = L.layerGroup().addTo(map);
@@ -1628,7 +1642,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-12-l';
+    const APP_VERSION = '2026-12-12-m';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
