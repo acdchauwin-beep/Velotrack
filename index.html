@@ -1642,7 +1642,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-12-m';
+    const APP_VERSION = '2026-12-13-n';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -2527,7 +2527,7 @@
         const mid = seg.coords[Math.floor(seg.coords.length / 2)];
         const flagIcon = L.divIcon({
           className: 'wind-marker-icon',
-          html: `<div class="px-1.5 py-0.5 rounded-full bg-violet-700 text-white text-[9px] font-extrabold border border-white shadow whitespace-nowrap">🏁 ${escapeHtml(seg.name)}</div>`,
+          html: `<div class="px-1.5 py-0.5 rounded-full bg-violet-700 text-white text-[9px] font-extrabold border border-white shadow whitespace-nowrap">🏁 ${escapeHtml(seg.name)}${segmentTimes(seg).leader ? ' · 👑 ' + fmtSegTime(segmentTimes(seg).leader.timeS) : ''}</div>`,
           iconAnchor: [20, 10]
         });
         L.marker(mid, { icon: flagIcon }).addTo(routeLayerGroup);
@@ -2611,12 +2611,16 @@
       if (segs.length > 0) {
         segBox.classList.remove('hidden');
         segBadge.textContent = `${segs.length} segment${segs.length > 1 ? 's' : ''}`;
-        segList.innerHTML = segs.map((s, idx) =>
-          `<button type="button" onclick="zoomToMatchedSegment(${idx})" class="w-full flex items-center justify-between px-2 py-1 rounded-lg bg-white/90 hover:bg-white border border-orange-200/80 text-left">
-            <span class="font-bold truncate pr-2">🏁 ${escapeHtml(s.name)}</span>
-            <span class="text-[10px] font-extrabold text-[#fc5200] shrink-0">${s.distKm.toFixed(2)} km</span>
-          </button>`
-        ).join('');
+        segList.innerHTML = segs.map((s, idx) => {
+          const info = segmentInfoHtml(s);
+          return `<button type="button" onclick="zoomToMatchedSegment(${idx})" class="w-full px-2 py-1 rounded-lg bg-white/90 hover:bg-white border border-orange-200/80 text-left">
+            <div class="flex items-center justify-between">
+              <span class="font-bold truncate pr-2">🏁 ${escapeHtml(s.name)}</span>
+              <span class="text-[10px] font-extrabold text-[#fc5200] shrink-0">${s.distKm.toFixed(2)} km</span>
+            </div>
+            ${info ? `<div class="text-[10px] font-semibold text-orange-900/90 leading-snug mt-0.5">${info}</div>` : ''}
+          </button>`;
+        }).join('');
       } else {
         segBox.classList.add('hidden');
       }
@@ -3239,7 +3243,7 @@
       if (files.length === 0) return;
       showToast('Import en cours…', 10000);
 
-      const stats = { segments: 0, activities: 0, tiles: 0, duplicates: 0, failed: 0 };
+      const stats = { segments: 0, activities: 0, tiles: 0, duplicates: 0, updated: 0, failed: 0 };
       const TEXT_EXT = /\.(gpx|kml|geojson|json|xml)$/i;
 
       const processBuffer = async (buf, name, context, depth) => {
@@ -3263,7 +3267,9 @@
         if (isFitBuffer(u8) || lower.endsWith('.fit')) {
           const parsedFit = parseFitFileBuffer(buf, name);
           if (parsedFit && parsedFit.coords.length >= 2) {
-            if (addStravaSegment(parsedFit.name, parsedFit.coords)) stats.segments++;
+            const r = addStravaSegment(parsedFit.name, parsedFit.coords, { leaderboard: parsedFit.leaderboard });
+            if (r === 'new') stats.segments++;
+            else if (r === 'updated') stats.updated++;
             else stats.duplicates++;
           } else {
             stats.failed++;
@@ -3292,7 +3298,7 @@
         }
       }
 
-      if (stats.segments > 0) {
+      if (stats.segments > 0 || stats.updated > 0) {
         state.showStravaSegments = true;
         renderStravaSegmentsLayer();
         persistStravaSegments();
@@ -3319,6 +3325,7 @@
 
       const parts = [];
       if (stats.segments > 0) parts.push(`${stats.segments} segment(s)`);
+      if (stats.updated > 0) parts.push(`${stats.updated} segment(s) mis à jour (temps)`);
       if (stats.activities > 0) parts.push(`${stats.activities} activité(s)`);
       if (stats.tiles > 0) parts.push(`${stats.tiles} tuile(s)`);
       let msg = parts.length > 0 ? `Importé : ${parts.join(', ')}` : 'Aucune trace ou segment nouveau détecté dans le fichier';
@@ -3351,7 +3358,7 @@
       const total = view.byteLength;
       if (total < 12) return null;
 
-      const sink = { segment_point: [], record: [], course_point: [], lap_ends: [], generic: [] };
+      const sink = { segment_point: [], record: [], course_point: [], lap_ends: [], generic: [], leaderboard: [], lastLeaderTimes: null };
       let bestName = null;
       let bestPrio = 99;
       const onName = (prio, str) => {
@@ -3385,7 +3392,10 @@
       // Supprime les points consécutifs identiques
       const coords = pick.filter((p, i) => i === 0 || p[0] !== pick[i - 1][0] || p[1] !== pick[i - 1][1]);
       const defaultName = String(fileName).split('/').pop().replace(/\.fit$/i, '');
-      return coords.length >= 2 ? { name: bestName || defaultName, coords } : null;
+      // classement : entrées du message 149 ; à défaut, temps totaux des leaders lus dans le dernier point du segment
+      let leaderboard = sink.leaderboard.filter((e, i, a) => a.findIndex(x => x.type === e.type && x.timeS === e.timeS) === i);
+      if (!leaderboard.length && sink.lastLeaderTimes) leaderboard = sink.lastLeaderTimes.map(t => ({ type: -1, timeS: t, name: '' }));
+      return coords.length >= 2 ? { name: bestName || defaultName, coords, leaderboard } : null;
     }
 
     function parseFitRecords(view, start, end, sink, onName) {
@@ -3447,6 +3457,7 @@
       const nameCfg = FIT_NAME_FIELDS[def.globalMsgNum];
       let lat = null, lon = null, lat2 = null, lon2 = null;
       const sints = [];
+      const lb = {};   // entrée de classement du segment (message 149)
 
       for (const field of def.fields) {
         if (offset + field.fSize > endOffset) return endOffset;
@@ -3473,11 +3484,30 @@
           try { str = decodeURIComponent(escape(str)); } catch (e) { /* octets non UTF-8 : on garde tel quel */ }
           str = str.trim();
           if (str.length >= 2) onName(nameCfg.prio, str);
+        } else if (def.globalMsgNum === 149 && field.fNum === 1 && field.fSize === 1) {
+          const v = view.getUint8(offset);                       // type de classement (5 = KOM, 7 = PR…)
+          if (v !== 0xff) lb.type = v;
+        } else if (def.globalMsgNum === 149 && field.fNum === 4 && field.fSize === 4) {
+          const v = view.getUint32(offset, def.littleEndian);    // temps du segment en millisecondes
+          if (v !== 0xffffffff && v > 0) lb.timeS = v / 1000;
+        } else if (def.globalMsgNum === 149 && field.fNum === 0 && baseType === 7) {
+          let nm = '';
+          for (let i = 0; i < field.fSize; i++) { const ch = view.getUint8(offset + i); if (ch === 0) break; nm += String.fromCharCode(ch); }
+          try { nm = decodeURIComponent(escape(nm)); } catch (e) { /* octets non UTF-8 */ }
+          lb.name = nm.trim();
+        } else if (def.globalMsgNum === 150 && field.fNum === 5 && field.fSize >= 4 && field.fSize % 4 === 0) {
+          const arr = [];                                        // temps cumulés de chaque leader en ce point
+          for (let k = 0; k < field.fSize; k += 4) {
+            const v = view.getUint32(offset + k, def.littleEndian);
+            if (v !== 0xffffffff) arr.push(v / 1000);
+          }
+          if (arr.length) sink.lastLeaderTimes = arr;            // le dernier point donne le temps total
         }
         offset += field.fSize;
       }
       if (offset + (def.devSize || 0) > endOffset) return endOffset;
       offset += def.devSize || 0;
+      if (def.globalMsgNum === 149 && lb.timeS) sink.leaderboard.push({ type: lb.type === undefined ? -1 : lb.type, timeS: lb.timeS, name: lb.name || '' });
 
       const toPoint = (a, b) => {
         if (a === null || b === null) return null;
@@ -3520,7 +3550,7 @@
         const coords = sanitizeCoords(rawCoords);
         if (coords.length < 2) return;
         if (asSegment) {
-          if (addStravaSegment((name || baseName).trim(), coords)) res.segments++;
+          if (addStravaSegment((name || baseName).trim(), coords) === 'new') res.segments++;
           else res.duplicates++;
         } else {
           state.riddenActivities.push(coords);
@@ -3608,25 +3638,69 @@
     }
 
     // =========================================================================
+    // TEMPS DES SEGMENTS : KOM / QOM et record personnel (lus dans les fichiers de segments FIT)
+    // =========================================================================
+    const SEG_LB_LABELS = { 0: 'Leader', 1: 'Mon meilleur temps', 2: 'Relations', 3: 'Groupe', 4: 'Challenger', 5: 'KOM', 6: 'QOM', 7: 'Mon PR', 8: 'Objectif', 9: 'Rival', 10: 'Leader du club' };
+
+    function fmtSegTime(sec) {
+      const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+      const p = (n) => String(n).padStart(2, '0');
+      return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+    }
+
+    function segmentTimes(seg) {
+      const lb = Array.isArray(seg.leaderboard) ? seg.leaderboard : [];
+      const find = (types) => { for (const t of types) { const e = lb.find(x => x.type === t); if (e) return e; } return null; };
+      const leader = find([5, 6, 0, 10]);
+      const mine = find([7, 1]);
+      const others = lb.filter(e => e !== leader && e !== mine);
+      return { leader, mine, others };
+    }
+
+    // Texte HTML court : « 👑 KOM 3:12 (31,2 km/h) · ⭐ Mon PR 3:40 (+0:28 du KOM) »
+    function segmentInfoHtml(seg, forPopup = false) {
+      const { leader, mine, others } = segmentTimes(seg);
+      if (!leader && !mine && others.length === 0) return '';
+      const speed = (t) => (seg.distKm && t ? ` (${(seg.distKm / (t / 3600)).toFixed(1).replace('.', ',')} km/h)` : '');
+      const chips = [];
+      if (leader) chips.push(`👑 ${SEG_LB_LABELS[leader.type] || 'Leader'} ${fmtSegTime(leader.timeS)}${speed(leader.timeS)}`);
+      if (mine) {
+        const gap = leader ? mine.timeS - leader.timeS : null;
+        const gapTxt = gap === null ? '' : gap <= 0.5 ? ' — vous détenez le record !' : ` (+${fmtSegTime(gap)} du ${SEG_LB_LABELS[leader.type] || 'leader'})`;
+        chips.push(`⭐ ${SEG_LB_LABELS[mine.type] || 'Mon PR'} ${fmtSegTime(mine.timeS)}${speed(mine.timeS)}${gapTxt}`);
+      }
+      others.slice(0, 3).forEach((e, i) => chips.push(`${escapeHtml(e.name || SEG_LB_LABELS[e.type] || 'Leader ' + (i + 1))} ${fmtSegTime(e.timeS)}`));
+      return forPopup ? chips.map(c => `<br/>${c}`).join('') : chips.join(' · ');
+    }
+
+    // =========================================================================
     // SEGMENTS STRAVA (AFFICHAGE INDÉPENDANT + DÉTECTION SUR PARCOURS)
     // =========================================================================
-    function addStravaSegment(name, rawCoords) {
+    // Retourne 'new' (ajouté), 'updated' (déjà présent : temps mis à jour) ou 'duplicate' (rien de nouveau) ; false si tracé invalide
+    function addStravaSegment(name, rawCoords, extra = {}) {
       const coords = sanitizeCoords(rawCoords);
       if (coords.length < 2) return false;
       const first = coords[0], last = coords[coords.length - 1];
       const label = name || 'Segment Strava';
-      const exists = state.stravaSegments.some(s =>
+      const existing = state.stravaSegments.find(s =>
         s.name === label && s.coords.length === coords.length &&
         s.coords[0][0] === first[0] && s.coords[0][1] === first[1] &&
         s.coords[s.coords.length - 1][0] === last[0] && s.coords[s.coords.length - 1][1] === last[1]);
-      if (exists) return false;
-      state.stravaSegments.push({
+      const lb = Array.isArray(extra.leaderboard) && extra.leaderboard.length ? extra.leaderboard : null;
+      if (existing) {
+        // ré-importer un fichier plus récent rafraîchit les temps (KOM, record personnel)
+        if (lb && JSON.stringify(lb) !== JSON.stringify(existing.leaderboard || null)) { existing.leaderboard = lb; return 'updated'; }
+        return 'duplicate';
+      }
+      const seg = {
         id: 'seg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         name: label,
         coords,
         distKm: computePathDistanceKm(coords)
-      });
-      return true;
+      };
+      if (lb) seg.leaderboard = lb;
+      state.stravaSegments.push(seg);
+      return 'new';
     }
 
     // Index spatial d'un itinéraire : points densifiés tous les ~12 m, rangés par cellule de grille
@@ -3714,7 +3788,7 @@
 
       state.stravaSegments.forEach(seg => {
         if (!seg.coords || seg.coords.length < 2) return;
-        const popup = `<strong>🏁 ${escapeHtml(seg.name)}</strong><br/>Distance : ${Number(seg.distKm || 0).toFixed(2)} km`;
+        const popup = `<strong>🏁 ${escapeHtml(seg.name)}</strong><br/>Distance : ${Number(seg.distKm || 0).toFixed(2)} km${segmentInfoHtml(seg, true)}`;
         L.polyline(seg.coords, { color: '#ffffff', weight: 6, opacity: 0.85, interactive: false }).addTo(segmentsLayerGroup);
         const line = L.polyline(seg.coords, {
           color: '#fc5200', weight: 4, dashArray: '6, 6', opacity: 0.95,
@@ -3843,7 +3917,8 @@
           id: (seg && seg.id) || 'seg_' + Math.random().toString(36).slice(2, 8),
           name: (seg && seg.name) || 'Segment Strava',
           coords,
-          distKm: computePathDistanceKm(coords)
+          distKm: computePathDistanceKm(coords),
+          leaderboard: Array.isArray(seg.leaderboard) ? seg.leaderboard.filter(e => e && Number.isFinite(e.timeS)) : undefined
         };
       }).filter(Boolean);
       renderStravaSegmentsLayer();
