@@ -153,6 +153,12 @@
   <!-- MENU DÉROULANT OPTIONS (•••) -->
   <div id="more-menu" class="hidden fixed top-16 right-3 z-50 w-72 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-2xl p-2 flex flex-col gap-1">
     <input id="universal-file-input" type="file" accept=".kml,.kmz,.zip,.geojson,.json,.gpx,.fit,.csv,*/*" multiple class="hidden" onchange="handleUniversalFileUpload(event)" />
+    <input id="route-file-input" type="file" accept=".gpx,.tcx,.kml,.kmz,.fit,.geojson,.json,.zip,*/*" multiple class="hidden" onchange="handleRouteFileUpload(event)" />
+    <button type="button" onclick="triggerRouteFileImport(); closeMoreMenu();"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-xs font-extrabold text-orange-800 text-left w-full">
+      <i data-lucide="folder-open" class="w-4 h-4 text-orange-600 shrink-0"></i>
+      <span>Ouvrir un GPX (afficher l'itinéraire)</span>
+    </button>
     <button type="button" onclick="triggerUniversalFileImport()"
       class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
       <i data-lucide="upload" class="w-4 h-4 text-orange-600 shrink-0"></i>
@@ -963,6 +969,7 @@
 
       // La taille du conteneur peut changer après l'init (chargement de Tailwind, rotation du téléphone…)
       setTimeout(() => map && map.invalidateSize(), 300);
+      if (/[?&]shared=1/.test(location.search)) setTimeout(consumeSharedFiles, 500);
       window.addEventListener('resize', () => map && map.invalidateSize());
       window.addEventListener('orientationchange', () => setTimeout(() => map && map.invalidateSize(), 250));
     }
@@ -1642,7 +1649,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-13-o';
+    const APP_VERSION = '2026-12-14-p';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -3540,7 +3547,7 @@
     // -------------------------------------------------------------------------
     // Lecture GPX / KML / GeoJSON
     // -------------------------------------------------------------------------
-    function parseGeographicText(text, context, forceSegments = false) {
+    function parseGeographicText(text, context, forceSegments = false, collect = null) {
       const res = { segments: 0, activities: 0, tiles: 0, duplicates: 0 };
       const asSegment = forceSegments || /segment/i.test(context);
       const baseName = String(context).split('/').pop().replace(/\.[^.]+$/, '') || 'Segment';
@@ -3549,6 +3556,7 @@
       const emit = (name, rawCoords) => {
         const coords = sanitizeCoords(rawCoords);
         if (coords.length < 2) return;
+        if (collect) { collect.push({ name: (name || baseName).trim(), coords }); return; }   // ouverture comme itinéraire
         if (asSegment) {
           if (addStravaSegment((name || baseName).trim(), coords) === 'new') res.segments++;
           else res.duplicates++;
@@ -3626,6 +3634,17 @@
             emit(name, gx);
           }
         }
+      } else if (trimmed.includes('<TrainingCenterDatabase')) {
+        // TCX Garmin : parcours (Course) ou activité (Activity)
+        const doc = new DOMParser().parseFromString(trimmed, 'text/xml');
+        if (doc.querySelector('parsererror')) return res;
+        const readPos = (root) => Array.from(root.querySelectorAll('Position')).map(pos => {
+          const la = pos.querySelector('LatitudeDegrees'), lo = pos.querySelector('LongitudeDegrees');
+          return [parseFloat(la && la.textContent), parseFloat(lo && lo.textContent)];
+        });
+        const groups = Array.from(doc.querySelectorAll('Course, Activity'));
+        if (groups.length === 0) emit(baseName, readPos(doc));
+        else groups.forEach(g => { const n = g.querySelector('Name, Id'); emit(n ? n.textContent : baseName, readPos(g)); });
       }
       return res;
     }
@@ -3681,6 +3700,84 @@
       if (last && (!mine || last.timeS !== mine.timeS)) chips.push(`🕒 Dernier ${fmtSegTime(last.timeS)} (${fmtDateFr(last.ts)})`);
       others.slice(0, 3).forEach((e, i) => chips.push(`${escapeHtml(e.name || SEG_LB_LABELS[e.type] || 'Leader ' + (i + 1))} ${fmtSegTime(e.timeS)}`));
       return forPopup ? chips.map(c => `<br/>${c}`).join('') : chips.join(' · ');
+    }
+
+    // =========================================================================
+    // OUVRIR UN FICHIER (GPX, TCX, KML, FIT, GeoJSON, ZIP) COMME ITINÉRAIRE — et le recevoir par « Partager vers VeloTrack »
+    // =========================================================================
+    function triggerRouteFileImport() {
+      const input = document.getElementById('route-file-input');
+      if (input) { input.value = ''; input.click(); }
+    }
+
+    // Lit un fichier (ou un ZIP) et ajoute à `out` chaque tracé trouvé : { name, coords }
+    async function collectRoutesFromBuffer(buf, name, out, depth = 0) {
+      const u8 = new Uint8Array(buf);
+      const lower = String(name).toLowerCase();
+      if (u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4b) {                       // ZIP
+        if (typeof JSZip === 'undefined' || depth > 2) return;
+        const zip = await JSZip.loadAsync(buf);
+        for (const entry of Object.values(zip.files)) {
+          if (entry.dir) continue;
+          const base = entry.name.split('/').pop();
+          if (entry.name.startsWith('__MACOSX') || base.startsWith('.')) continue;
+          await collectRoutesFromBuffer(await entry.async('arraybuffer'), entry.name, out, depth + 1);
+        }
+      } else if (isFitBuffer(u8) || lower.endsWith('.fit')) {                         // FIT
+        const f = parseFitFileBuffer(buf, name);
+        if (f && f.coords.length >= 2) out.push({ name: f.name, coords: sanitizeCoords(f.coords) });
+      } else if (depth === 0 || /\.(gpx|kml|tcx|geojson|json|xml)$/.test(lower)) {     // texte : GPX, KML, TCX, GeoJSON
+        parseGeographicText(new TextDecoder('utf-8').decode(u8), name, false, out);
+      }
+    }
+
+    function showImportedRoutes(found) {
+      const valid = found.filter(r => r.coords && r.coords.length >= 2);
+      if (!valid.length) { showToast('Aucune trace lisible dans ce fichier'); return; }
+      const routes = valid.slice(0, 6).map(r => {
+        const rt = buildRouteObject(r.name || 'Itinéraire importé', r.coords);
+        rt.imported = true;
+        return rt;
+      });
+      state.routes = [...routes, ...state.routes].slice(0, 9);
+      state.activeRouteIndex = 0;
+      displayRouteOnMap(state.routes[0]);
+      const r0 = routes[0];
+      showToast(routes.length > 1
+        ? `${routes.length} tracés ouverts (le 1er : ${r0.name}, ${r0.distKm.toFixed(1)} km)`
+        : `Itinéraire ouvert : ${r0.name} — ${r0.distKm.toFixed(1)} km`, 4500);
+    }
+
+    async function handleRouteFileUpload(event) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+      showToast('Ouverture du fichier…', 6000);
+      const found = [];
+      for (const file of files) {
+        try { await collectRoutesFromBuffer(await file.arrayBuffer(), file.name, found); }
+        catch (e) { console.warn('[Ouvrir GPX]', file.name, e); }
+      }
+      showImportedRoutes(found);
+    }
+
+    // Fichiers reçus via « Partager vers VeloTrack » (le service worker les dépose dans le cache « velotrack-share »)
+    async function consumeSharedFiles() {
+      try {
+        if (typeof caches === 'undefined') return;
+        const cache = await caches.open('velotrack-share');
+        const keys = await cache.keys();
+        const found = [];
+        for (const req of keys) {
+          const res = await cache.match(req);
+          if (res) {
+            const name = decodeURIComponent(new URL(req.url).pathname.split('/').pop() || 'fichier.gpx');
+            try { await collectRoutesFromBuffer(await res.arrayBuffer(), name, found); } catch (e) { console.warn('[Partage]', name, e); }
+          }
+          await cache.delete(req);
+        }
+        try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignoré */ }
+        if (keys.length) showImportedRoutes(found);
+      } catch (e) { console.warn('[Partage] lecture impossible', e); }
     }
 
     // =========================================================================
