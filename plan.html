@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plan d'entraînement</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--card:#f4f5f7;--bd:#d9dce1;--ac:#1f6feb;--ok:#1a7f37;--ko:#b42318;--warn:#fff4e5}
+@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#eceff3;--mut:#9aa3af;--card:#1e2128;--bd:#343a44;--ac:#58a6ff;--ok:#3fb950;--ko:#f97066;--warn:#3a2d14}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:12px 14px 60px}
+h1{font-size:1.3rem;margin:.4rem 0}h2{font-size:1.05rem;margin:1.2rem 0 .4rem}
+a{color:var(--ac)}.mut{color:var(--mut);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin:8px 0}
+.warn{background:var(--warn);border-color:var(--bd)}
+.done{border-left:4px solid var(--ok)}.missed{border-left:4px solid var(--ko);opacity:.75}
+label{display:block;margin:.6rem 0 .2rem;font-weight:600}
+input,select{width:100%;padding:9px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.days label{display:inline-flex;align-items:center;gap:4px;font-weight:400;margin:2px 8px 2px 0}.days input{width:auto}
+button{padding:9px 13px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+button.main{background:var(--ac);color:#fff;border-color:var(--ac)}
+.btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.btns button{padding:6px 10px;font-size:.9rem}
+details summary{cursor:pointer;color:var(--ac);font-size:.9rem}
+.err{color:var(--ko);font-weight:600}
+</style></head>
+<body><main><a href="./">← Application</a><h1>Plan d'entraînement</h1><div id="app">Chargement…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script>
+// <plan>
+const DAYMS=86400000;
+function pd(s){const [y,m,d]=s.split('-').map(Number);return new Date(Date.UTC(y,m-1,d));}
+function fd(d){return d.toISOString().slice(0,10);}
+function addDays(s,n){return fd(new Date(pd(s).getTime()+n*DAYMS));}
+function isoDow(s){const w=pd(s).getUTCDay();return w===0?7:w;}
+function mondayOf(s){return addDays(s,-(isoDow(s)-1));}
+function diffDays(a,b){return Math.round((pd(b)-pd(a))/DAYMS);}
+function weeklyVolumes(n,base,hasEvent){
+  const out=[];let k=0,last=base;
+  for(let i=0;i<n;i++){
+    let v;
+    if(i%4===3){v=last*0.7;}
+    else{v=base*Math.min(1.5,1+0.07*k);k++;last=v;}
+    out.push(v);
+  }
+  if(hasEvent)out[n-1]=out[n-1]*0.6;
+  return out;
+}
+function pickDays(avail,spw){
+  if(avail.length<=spw)return avail;
+  let best=null,bs=-1;
+  (function rec(i,cur){
+    if(cur.length===spw){
+      let mg=7;for(let j=0;j<spw;j++){const g=(cur[(j+1)%spw]-cur[j]+7)%7||7;mg=Math.min(mg,g);}
+      const sc=mg*10+(cur.some(d=>d>=6)?1:0);
+      if(sc>bs){bs=sc;best=[...cur];}return;}
+    for(let k=i;k<avail.length;k++){cur.push(avail[k]);rec(k+1,cur);cur.pop();}
+  })(0,[]);
+  return best;
+}
+function zoneMax(z,lthr){
+  const n=Math.max(...(z.match(/\d/g)||['1']).map(Number));
+  return Math.round(lthr*[0.85,0.89,0.94,0.99,1.06][n-1]);
+}
+const RPE={recuperation:2,endurance:3,cadence:3,cote:4,fractionne_doux:5,seuil:6,vo2:8};
+function buildPlan(p,templates){
+  const T=templates.filter(t=>t.enabled);
+  const by=c=>T.find(t=>t.code===c);
+  const m0=mondayOf(p.start_date),ev=p.goal_date||null;
+  let n=ev?Math.ceil((diffDays(m0,ev)+1)/7):p.weeks;
+  n=Math.max(1,Math.min(26,n));
+  const vols=weeklyVolumes(n,p.habitual_min,!!ev);
+  const days=pickDays([...p.days].sort((a,b)=>a-b),p.spw);
+  const cap=d=>isoDow(d)>=6?(p.max_weekend_min||180):(p.max_weekday_min||90);
+  const clamp=(x,lo,hi)=>Math.round(Math.min(hi,Math.max(lo,x))/5)*5;
+  const out=[];
+  for(let w=0;w<n;w++){
+    const ws=addDays(m0,w*7);
+    const type=ev&&w===n-1?'affutage':(w%4===3?'allege':'charge');
+    const slots=days.map(d=>addDays(ws,d-1)).filter(d=>d>=p.start_date&&(!ev||d<ev));
+    if(!slots.length)continue;
+    let L=slots.length-1;
+    for(let i=slots.length-1;i>=0;i--){if(isoDow(slots[i])>=6){L=i;break;}}
+    const vol=vols[w]*Math.min(1,slots.length/days.length);
+    const longDur=slots.length===1?clamp(vol,30,cap(slots[0])):clamp(vol*0.4,45,cap(slots[L]));
+    const stdDur=slots.length>1?(vol-longDur)/(slots.length-1):0;
+    let used=0;
+    slots.forEach((date,i)=>{
+      const role=i===L?'long':'std';
+      let dur=role==='long'?longDur:clamp(stdDur,30,cap(date));
+      let t;
+      if(ev&&date===addDays(ev,-1)){t=by('REC30')||by('END60');dur=30;}
+      else if(role==='long'){t=(dur>=80&&by('END90'))||by('END60')||by('REC30');}
+      else if(type!=='charge'){t=by('END60')||by('REC30');}
+      else{
+        const pool=T.filter(x=>['cadence','cote','fractionne_doux'].includes(x.category)).sort((a,b)=>a.code<b.code?-1:1);
+        if(by('END60'))pool.push(by('END60'));
+        const ok=pool.filter(x=>x.high_min===0||(p.medical_ok&&x.high_min<=p.max_high_session&&used+x.high_min<=p.max_high_week));
+        t=ok[(w+i)%ok.length]||by('END60')||by('REC30');
+      }
+      if(!t)return;
+      if(t.high_min>0){dur=t.duration_min;used+=t.high_min;}
+      if(t.category==='recuperation')dur=Math.min(dur,30);
+      let steps=t.steps;
+      if(t.high_min===0){
+        const rest=steps.filter(s=>s.type!=='corps').reduce((a,s)=>a+s.min,0);
+        steps=steps.map(s=>s.type==='corps'?{...s,min:Math.max(10,dur-rest)}:s);
+      }
+      steps=steps.map(s=>{
+        const z=zoneMax(s.zone,p.lthr);
+        return {...s,fc:p.hr_cap?Math.min(z,p.hr_cap):z};
+      });
+      const sup=t.support==='both'?((p.prefers_ht&&isoDow(date)<=5)?'home_trainer':'velo'):t.support;
+      out.push({planned_date:date,template_code:t.code,support:sup,title:t.name,duration_min:dur,
+        est_load:Math.round(0.336*dur*(RPE[t.category]||3)),steps,
+        notes:p.hr_cap?('Plafond de FC : '+p.hr_cap+' bpm'):null});
+    });
+  }
+  if(ev)out.push({planned_date:ev,template_code:null,support:'velo',title:'🎯 Événement',duration_min:null,est_load:null,steps:null,
+    notes:'Jour J : pars à ton rythme'+(p.hr_cap?', sous '+p.hr_cap+' bpm.':'.')});
+  out.sort((a,b)=>a.planned_date<b.planned_date?-1:1);
+  return {weeks:n,end_date:ev||addDays(m0,n*7-1),workouts:out};
+}
+// </plan>
+
+const CFG=window.COACHING_CONFIG||{};
+const sb=supabase.createClient(CFG.SUPABASE_URL,CFG.SUPABASE_KEY);
+const $=document.getElementById('app');
+const S={plan:null,workouts:[],templates:[]};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+const lab=d=>new Date(d+'T00:00:00').toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'});
+const STEPL={echauffement:'Échauffement',corps:'Corps',retour:'Retour au calme'};
+const SAFETY='<div class="card warn"><b>Sécurité.</b> Ce plan est indicatif, ce n\'est pas un avis médical. Respecte les limites données par ton cardiologue. Arrête l\'effort et consulte en cas de douleur thoracique, malaise, essoufflement anormal ou palpitations. Ne rattrape jamais une séance manquée.</div>';
+
+async function load(){
+  const {data:{session}}=await sb.auth.getSession();
+  if(!session){$.innerHTML='<p class="err">Non connecté.</p><p>Ouvrez d\'abord <a href="./">l\'application</a>, connectez-vous, puis revenez sur cette page.</p>';return;}
+  const [t,p]=await Promise.all([
+    sb.from('workout_templates').select('*'),
+    sb.from('training_plans').select('*').eq('status','actif').order('created_at',{ascending:false}).limit(1)]);
+  if(t.error||p.error){$.innerHTML='<p class="err">Erreur : '+esc((t.error||p.error).message)+'</p><p>Le script 10_plans.sql a-t-il été exécuté ?</p>';return;}
+  S.templates=t.data;S.plan=p.data[0]||null;S.workouts=[];
+  if(S.plan){
+    const w=await sb.from('planned_workouts').select('*').eq('plan_id',S.plan.plan_id).order('planned_date');
+    S.workouts=w.data||[];
+  }
+  S.plan?showPlan():showForm();
+}
+
+function showForm(msg){
+  const D=['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
+  $.innerHTML=SAFETY+(msg?'<p class="err">'+esc(msg)+'</p>':'')+`
+  <h2>Votre objectif</h2>
+  <label>Type d'objectif</label>
+  <select id="goal"><option value="evenement">Un événement daté (cyclo, sortie longue…)</option>
+  <option value="endurance">Gagner en endurance</option><option value="progression">Progresser en côte / en vitesse</option>
+  <option value="plaisir">Rouler plus régulièrement</option></select>
+  <div class="row"><div><label>Date de l'événement</label><input type="date" id="gdate"></div>
+  <div><label>Début du plan</label><input type="date" id="start" value="${today()}"></div>
+  <div><label>Durée si pas d'événement</label><select id="weeks"><option>4</option><option>6</option><option selected>8</option><option>12</option></select></div></div>
+  <h2>Disponibilité</h2>
+  <div class="row"><div><label>Heures habituelles par semaine</label><input type="number" id="hab" value="5" step="0.5" min="1" max="20"></div>
+  <div><label>Séances par semaine</label><select id="spw"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div></div>
+  <label>Jours possibles</label><div class="days">${D.map((d,i)=>`<label><input type="checkbox" class="dy" value="${i+1}" ${[2,4,6,7].includes(i+1)?'checked':''}>${d}</label>`).join('')}</div>
+  <div class="row"><div><label>Durée max en semaine (min)</label><input type="number" id="mw" value="90"></div>
+  <div><label>Durée max le week-end (min)</label><input type="number" id="me" value="180"></div></div>
+  <label><input type="checkbox" id="ht" style="width:auto"> Home Trainer pour les séances en semaine</label>
+  <h2>Prudence cardiaque</h2>
+  <div class="row"><div><label>FC au seuil (bpm)</label><input type="number" id="lthr" value="143"></div>
+  <div><label>Plafond de FC (bpm)</label><input type="number" id="cap" placeholder="donné par le médecin"></div></div>
+  <label><input type="checkbox" id="med" style="width:auto"> Mon médecin a validé des séances avec un peu d'intensité</label>
+  <div class="row"><div><label>Max minutes en zone haute par séance</label><input type="number" id="hs" value="0" min="0"></div>
+  <div><label>Max minutes en zone haute par semaine</label><input type="number" id="hw" value="0" min="0"></div></div>
+  <p class="mut">Sans validation médicale cochée, le plan ne contient que de l'endurance, de la récupération, de la cadence et des côtes à rythme régulier.</p>
+  <div class="btns"><button class="main" id="gen">Générer mon plan</button>${S.plan?'<button id="back">Annuler</button>':''}</div>`;
+  document.getElementById('gen').onclick=generate;
+  const b=document.getElementById('back');if(b)b.onclick=showPlan;
+}
+
+async function generate(){
+  const v=id=>document.getElementById(id).value;
+  const goal=v('goal'),days=[...document.querySelectorAll('.dy:checked')].map(x=>+x.value);
+  const med=document.getElementById('med').checked;
+  const p={start_date:v('start'),goal_date:goal==='evenement'?v('gdate'):null,weeks:+v('weeks'),spw:+v('spw'),days,
+    habitual_min:Math.round(+v('hab')*60),max_weekday_min:+v('mw')||null,max_weekend_min:+v('me')||null,
+    prefers_ht:document.getElementById('ht').checked,lthr:+v('lthr')||143,hr_cap:+v('cap')||null,
+    max_high_session:med?+v('hs'):0,max_high_week:med?+v('hw'):0,medical_ok:med};
+  if(!p.start_date)return showForm('Indiquez la date de début.');
+  if(goal==='evenement'&&(!p.goal_date||p.goal_date<=p.start_date))return showForm('La date de l\'événement doit être après le début.');
+  if(days.length<p.spw)return showForm('Cochez au moins autant de jours que de séances par semaine.');
+  if(p.hr_cap&&(p.hr_cap<90||p.hr_cap>200))return showForm('Plafond de FC invalide.');
+  const r=buildPlan(p,S.templates);
+  if(!r.workouts.length)return showForm('Aucune séance générée : vérifiez les dates et les jours.');
+  await sb.from('training_plans').update({status:'termine'}).eq('status','actif');
+  const names={evenement:'Objectif événement',endurance:'Endurance',progression:'Progression',plaisir:'Régularité'};
+  const ins=await sb.from('training_plans').insert({name:names[goal]+' – '+p.start_date,goal_type:goal,goal_date:p.goal_date,
+    start_date:p.start_date,end_date:r.end_date,sessions_per_week:p.spw,available_days:days,max_weekday_min:p.max_weekday_min,
+    max_weekend_min:p.max_weekend_min,prefers_home_trainer:p.prefers_ht,hr_cap_bpm:p.hr_cap,
+    max_high_min_per_session:p.max_high_session,max_high_min_per_week:p.max_high_week,
+    medical_ok_on:med?today():null,answers:p}).select().single();
+  if(ins.error)return showForm('Erreur : '+ins.error.message);
+  const rows=r.workouts.map(w=>({...w,plan_id:ins.data.plan_id}));
+  const w=await sb.from('planned_workouts').insert(rows);
+  if(w.error)return showForm('Erreur : '+w.error.message);
+  load();
+}
+
+const ZC=['#6aa9e9','#4cae6b','#e5c339','#ef8a3a','#d9534f'];
+function chart(steps){
+  const tot=steps.reduce((a,s)=>a+s.min,0),W=300,H=90;let x=0,o='';
+  steps.forEach(s=>{
+    const zn=Math.max(...(s.zone.match(/\d/g)||['1']).map(Number)),w=s.min/tot*W,h=18+zn*14;
+    o+=`<rect x="${x.toFixed(1)}" y="${H-h}" width="${Math.max(w-1,1).toFixed(1)}" height="${h}" rx="3" fill="${ZC[zn-1]}"/>`;
+    if(w>34)o+=`<text x="${(x+w/2).toFixed(1)}" y="${H-h+13}" text-anchor="middle" font-size="10" fill="${zn===3?'#222':'#fff'}">${s.min}′ Z${zn}</text>`;
+    x+=w;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:110px;margin-top:6px" role="img" aria-label="Profil de la séance">${o}</svg>`;
+}
+function icuText(w,lthr){
+  const L=[0.6,0.85,0.9,0.95,1.0],H={echauffement:'Échauffement',corps:'Corps',retour:'Retour au calme'},o=[];
+  (w.steps||[]).forEach(s=>{
+    const lo=Math.min(...(s.zone.match(/\d/g)||['1']).map(Number));
+    const up=Math.round(s.fc/lthr*100);let dn=Math.round(L[lo-1]*100);
+    if(dn>=up)dn=Math.max(50,up-5);
+    o.push(H[s.type]||s.type,`- ${s.min}m ${dn}-${up}% LTHR`,'');
+  });
+  return o.join('\n').trim();
+}
+async function push(ws){
+  const lthr=(S.plan.answers&&S.plan.answers.lthr)||143;
+  const items=ws.filter(w=>w.template_code).map(w=>({id:w.workout_id,event_id:w.icu_event_id,date:w.planned_date,name:w.title,description:icuText(w,lthr),indoor:w.support==='home_trainer'}));
+  if(!items.length)return alert('Aucune séance à envoyer.');
+  const {data,error}=await sb.functions.invoke('intervals-push',{body:{items}});
+  if(error||!data||!data.results)return alert('Erreur : '+(error?error.message:'réponse vide')+'\nLa fonction intervals-push est-elle déployée ?');
+  for(const r of data.results){if(r.ok&&r.event_id)await sb.from('planned_workouts').update({icu_event_id:r.event_id}).eq('workout_id',r.id);}
+  const bad=data.results.filter(r=>!r.ok);
+  alert(bad.length?(data.results.length-bad.length)+' envoyée(s), '+bad.length+' en erreur : '+bad[0].error:data.results.length+' séance(s) envoyée(s) à Intervals.icu');
+  load();
+}
+function showPlan(){
+  const p=S.plan,t=today(),weeks={};
+  S.workouts.forEach(w=>{const k=mondayOf(w.planned_date);(weeks[k]=weeks[k]||[]).push(w);});
+  const next=S.workouts.find(w=>w.status==='prevue'&&w.planned_date>=t);
+  let h=SAFETY+`<div class="card"><b>${esc(p.name)}</b><br><span class="mut">Du ${lab(p.start_date)} au ${lab(p.end_date)}
+  · ${p.sessions_per_week} séances/sem.${p.hr_cap_bpm?' · plafond FC '+p.hr_cap_bpm+' bpm':''}</span>
+  <div class="btns"><button class="main" id="pw">Envoyer les 7 prochains jours → Intervals.icu</button><button id="new">Nouveau plan</button><button id="abd">Abandonner</button></div>
+  <div class="mut" style="margin-top:6px">'+['Z1 facile','Z2 endurance','Z3 tempo','Z4 seuil','Z5 max'].map((z,i)=>'<span style="color:'+ZC[i]+'">■</span> '+z).join(' · ')+'</div></div>`;
+  if(next)h+='<h2>Prochaine séance</h2>'+card(next,true);
+  Object.keys(weeks).sort().forEach(k=>{
+    const ws=weeks[k],pl=ws.reduce((a,w)=>a+(w.duration_min||0),0),dn=ws.filter(w=>w.status==='faite').reduce((a,w)=>a+(w.duration_min||0),0);
+    h+=`<h2>Semaine du ${lab(k)} <span class="mut">· ${pl} min prévues, ${dn} faites</span></h2>`+ws.map(w=>card(w)).join('');
+  });
+  $.innerHTML=h;
+  document.getElementById('new').onclick=()=>showForm();
+  document.getElementById('pw').onclick=()=>push(S.workouts.filter(w=>w.status==='prevue'&&w.planned_date>=t&&w.planned_date<=addDays(t,6)));
+  document.getElementById('abd').onclick=async()=>{if(confirm('Abandonner ce plan ?')){await sb.from('training_plans').update({status:'abandonne'}).eq('plan_id',S.plan.plan_id);load();}};
+}
+
+function card(w,hl){
+  const st=w.status==='faite'?' done':(w.status==='manquee'?' missed':'');
+  const steps=(w.steps||[]).map(s=>`<li>${STEPL[s.type]||s.type} ${s.min} min · ${esc(s.zone)} · FC ≤ ${s.fc} bpm${s.note?' — '+esc(s.note):''}</li>`).join('');
+  return `<div class="card${st}" data-id="${w.workout_id}"><b>${lab(w.planned_date)}</b> · ${esc(w.title)}
+  ${w.duration_min?`<span class="mut">· ${w.duration_min} min · ${w.support==='home_trainer'?'Home Trainer':'Route'} · charge ≈ ${w.est_load}</span>`:''}
+  ${w.icu_event_id?'<span class="mut"> · envoyée ✓</span>':''}
+  ${w.status!=='prevue'?`<span class="mut"> · ${w.status==='faite'?'faite':w.status==='manquee'?'manquée':'remplacée'}</span>`:''}
+  ${w.notes?`<div class="mut">${esc(w.notes)}</div>`:''}
+  ${w.steps?chart(w.steps):''}
+  ${steps?`<details${hl?' open':''}><summary>Détail</summary><ul>${steps}</ul></details>`:''}
+  ${w.template_code?`<div class="btns"><button data-a="faite">✓ Faite</button><button data-a="manquee">✗ Manquée</button><button data-a="prevue">↺ Prévue</button><button data-a="push">${w.icu_event_id?'↻ Renvoyer':'→ Intervals.icu'}</button>
+  <input type="date" data-a="move" value="${w.planned_date}" style="width:auto"></div>`:''}</div>`;
+}
+
+$.addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-a]');if(!b)return;
+  const id=b.closest('.card').dataset.id;
+  if(b.dataset.a==='push')return push(S.workouts.filter(w=>w.workout_id===id));
+  const r=await sb.from('planned_workouts').update({status:b.dataset.a}).eq('workout_id',id);
+  if(!r.error)load();
+});
+$.addEventListener('change',async e=>{
+  if(e.target.dataset.a!=='move'||!e.target.value)return;
+  const id=e.target.closest('.card').dataset.id;
+  const r=await sb.from('planned_workouts').update({planned_date:e.target.value}).eq('workout_id',id);
+  if(!r.error)load();
+});
+load().catch(err=>{$.innerHTML='<p class="err">Erreur : '+esc(err.message)+'</p>';});
+</script></body></html>
