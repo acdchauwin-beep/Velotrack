@@ -1649,7 +1649,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-14-p';
+    const APP_VERSION = '2026-12-16-q';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -2281,24 +2281,50 @@
     // ANALYSE D'UN ITINÉRAIRE (NOUVELLES ROUTES, TUILES, VENT, SEGMENTS, CÔTES)
     // =========================================================================
     // Classe chaque tronçon du parcours : true = déjà roulé (présent dans vos traces importées), false = nouvelle route.
-    // Lissage : un bout « déjà roulé » de moins de 100 m au milieu de routes nouvelles (simple croisement) devient « nouveau » ;
-    // un trou « nouveau » de moins de 50 m au milieu de routes déjà roulées (trace GPS interrompue) devient « déjà roulé ».
+    // Lissage : un bout « déjà roulé » de moins de 120 m au milieu de routes nouvelles (simple croisement) devient « nouveau » ;
+    // un trou « nouveau » de moins de 60 m au milieu de routes déjà roulées (trace GPS interrompue) devient « déjà roulé ».
     function classifyRiddenSegments(coords) {
       const n = coords.length - 1;
       if (n < 1) return [];
       const flags = [], len = [];
       for (let i = 1; i <= n; i++) {
-        const midLat = (coords[i - 1][0] + coords[i][0]) / 2;
-        const midLon = (coords[i - 1][1] + coords[i][1]) / 2;
-        flags.push(state.riddenGridIndex.has(coordToGridKey(midLat, midLon)));
-        len.push(haversineKm(coords[i - 1], coords[i]) * 1000);
+        const a = coords[i - 1], b = coords[i];
+        const lenM = haversineKm(a, b) * 1000;
+        // un point d'échantillonnage tous les ~8 m le long du tronçon : majorité
+        const steps = Math.max(1, Math.ceil(lenM / 8));
+        let hits = 0;
+        for (let k = 0; k < steps; k++) {
+          const t = (k + 0.5) / steps;
+          if (isRiddenPoint(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)) hits++;
+        }
+        flags.push(hits * 2 >= steps);
+        len.push(lenM);
+      }
+      // Vote par fenêtre glissante (±150 m le long du parcours) avec hystérésis : supprime l'alternance vert/gris
+      // causée par des traces GPS bruitées, décalées ou clairsemées. Passe à « roulé » à ≥ 60 %, retombe à « nouveau » sous 40 %.
+      {
+        const cumL = [0], cumR = [0];
+        for (let i = 0; i < n; i++) { cumL.push(cumL[i] + len[i]); cumR.push(cumR[i] + (flags[i] ? len[i] : 0)); }
+        const W = 150, voted = [];
+        let lo = 0, hi = 0, prev = flags[0];
+        for (let i = 0; i < n; i++) {
+          const mid = (cumL[i] + cumL[i + 1]) / 2;
+          while (lo < n && cumL[lo + 1] < mid - W) lo++;
+          if (hi < lo) hi = lo;
+          while (hi < n && cumL[hi] <= mid + W) hi++;
+          const total = cumL[hi] - cumL[lo], ridden = cumR[hi] - cumR[lo];
+          const ratio = total > 0 ? ridden / total : (flags[i] ? 1 : 0);
+          prev = prev ? ratio >= 0.4 : ratio >= 0.6;
+          voted.push(prev);
+        }
+        for (let i = 0; i < n; i++) flags[i] = voted[i];
       }
       for (let pass = 0; pass < 4; pass++) {
         let changed = false, start = 0;
         while (start < n) {
           let end = start, L = 0;
           while (end < n && flags[end] === flags[start]) { L += len[end]; end++; }
-          if (start > 0 && end < n && L < (flags[start] ? 100 : 50)) {
+          if (start > 0 && end < n && L < (flags[start] ? 120 : 60)) {
             for (let k = start; k < end; k++) flags[k] = !flags[k];
             changed = true;
           }
@@ -4224,11 +4250,42 @@
     // =========================================================================
     // TRACES DÉJÀ ROULÉES & TUILES STATSHUNTERS
     // =========================================================================
+    // Cellules de 10 m (projection fixe vers 50° N : l'écart d'échelle en France reste < 12 %), clé numérique compacte
+    const RIDDEN_KX = 71554.6 / 10, RIDDEN_KY = 110574 / 10, RIDDEN_ROW = 6000000;
+    function riddenCellKey(lat, lon) {
+      return (Math.floor(lat * RIDDEN_KY) + 1200000) * RIDDEN_ROW + (Math.floor(lon * RIDDEN_KX) + 2500000);
+    }
+
     function rebuildRiddenGridIndex() {
-      state.riddenGridIndex.clear();
+      const S = state.riddenGridIndex;
+      S.clear();
       for (const act of state.riddenActivities) {
-        for (const c of act) state.riddenGridIndex.add(coordToGridKey(c[0], c[1]));
+        for (let i = 0; i < act.length; i++) {
+          const a = act[i];
+          S.add(riddenCellKey(a[0], a[1]));
+          if (i === 0) continue;
+          const b = act[i - 1];
+          const dx = (a[1] - b[1]) * 71554.6, dy = (a[0] - b[0]) * 110574;
+          const dM = Math.hypot(dx, dy);
+          // on comble les trous entre deux points (jusqu'à 300 m ; au-delà c'est un saut GPS ou une coupure)
+          if (dM > 4 && dM <= 300) {
+            const n = Math.ceil(dM / 4);
+            for (let k = 1; k < n; k++) {
+              const t = k / n;
+              S.add(riddenCellKey(b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t));
+            }
+          }
+        }
       }
+    }
+
+    // Un point est « déjà roulé » s'il est à 10-20 m environ d'une trace (cellule voisine comprise)
+    function isRiddenPoint(lat, lon) {
+      const S = state.riddenGridIndex;
+      if (S.size === 0) return false;
+      const k = riddenCellKey(lat, lon);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (S.has(k + dx + dy * RIDDEN_ROW)) return true;
+      return false;
     }
 
     function renderRiddenActivitiesLayer() {
