@@ -785,11 +785,42 @@
     function safeSetItem(key, value, label) {
       try {
         localStorage.setItem(key, value);
+        if (localStorage.getItem(key) !== value) throw new Error('relecture différente');   // vérifie que l'écriture a vraiment eu lieu
         return true;
       } catch (e) {
-        showToast(`Stockage du navigateur plein ou bloqué : ${label} ne seront pas conservés au rechargement`, 5000);
+        showToast(`⚠️ Stockage du navigateur plein ou bloqué : ${label} ne seront pas conservés au rechargement`, 8000);
         return false;
       }
+    }
+
+    // IndexedDB : stockage de gros volumes (des centaines de Mo), contrairement à localStorage (~5 Mo)
+    const IDB_NAME = 'velotrack', IDB_STORE = 'kv';
+    function idbOpen() {
+      return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB indisponible'));
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    async function idbSet(key, value) {
+      const db = await idbOpen();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+        tx.onabort = () => { db.close(); reject(tx.error || new Error('écriture annulée')); };
+      });
+    }
+    async function idbGet(key) {
+      const db = await idbOpen();
+      return new Promise((resolve, reject) => {
+        const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => { db.close(); resolve(req.result); };
+        req.onerror = () => { db.close(); reject(req.error); };
+      });
     }
 
     function haversineKm(c1, c2) {
@@ -1649,7 +1680,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-16-q';
+    const APP_VERSION = '2026-12-17-r';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -4065,10 +4096,10 @@
       if (kom !== null) { seg.manual = { komS: kom, komName }; saved = true; }
       if (!saved) { showToast('Rien à enregistrer : saisissez au moins un temps'); return; }
       segmentFormOpen = false;
-      persistStravaSegments();
+      const saved2 = persistStravaSegments();
       renderSegmentCard(seg);
       renderActiveRouteCardIfAny();
-      showToast('Chrono enregistré');
+      if (saved2) showToast('Chrono enregistré'); else showToast('⚠️ Chrono affiché mais NON conservé : stockage du navigateur plein', 8000);
     }
 
     function clearSegmentEfforts() {
@@ -4108,10 +4139,12 @@
       if (coords.length < 2) return false;
       const first = coords[0], last = coords[coords.length - 1];
       const label = name || 'Segment Strava';
+      const newDist = computePathDistanceKm(coords);
       const existing = state.stravaSegments.find(s =>
-        s.name === label && s.coords.length === coords.length &&
-        s.coords[0][0] === first[0] && s.coords[0][1] === first[1] &&
-        s.coords[s.coords.length - 1][0] === last[0] && s.coords[s.coords.length - 1][1] === last[1]);
+        s.name === label &&
+        Math.abs(s.coords[0][0] - first[0]) < 0.0001 && Math.abs(s.coords[0][1] - first[1]) < 0.0001 &&
+        Math.abs(s.coords[s.coords.length - 1][0] - last[0]) < 0.0001 && Math.abs(s.coords[s.coords.length - 1][1] - last[1]) < 0.0001 &&
+        Math.abs(s.distKm - newDist) <= 0.03 * Math.max(newDist, 0.1));
       const lb = Array.isArray(extra.leaderboard) && extra.leaderboard.length ? extra.leaderboard : null;
       if (existing) {
         // ré-importer un fichier plus récent rafraîchit les temps (KOM, record personnel)
@@ -4125,6 +4158,7 @@
         distKm: computePathDistanceKm(coords)
       };
       if (lb) seg.leaderboard = lb;
+      applySegUserData(seg);    // retrouve les chronos déjà saisis pour ce segment (ex. segment supprimé puis ré-importé)
       state.stravaSegments.push(seg);
       return 'new';
     }
@@ -4243,8 +4277,44 @@
       showToast('Segments Strava effacés');
     }
 
+    // Données saisies par l'utilisateur (chronos, KOM, favori) : petite clé séparée, retrouvée par « nom + départ + arrivée »,
+    // pour ne jamais être perdue quand le stockage est plein ou quand un segment est ré-importé.
+    let segUserData = {};
+    function segSignature(seg) {
+      const f = seg.coords[0], l = seg.coords[seg.coords.length - 1];
+      return `${seg.name}|${f[0].toFixed(4)},${f[1].toFixed(4)}|${l[0].toFixed(4)},${l[1].toFixed(4)}`;
+    }
+    function loadSegUserData() {
+      try {
+        const v = JSON.parse(localStorage.getItem('velotrack_segdata_v1') || '{}');
+        segUserData = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      } catch (e) { segUserData = {}; }
+    }
+    function applySegUserData(seg) {
+      const d = segUserData[segSignature(seg)];
+      if (!d) return;
+      if (Array.isArray(d.efforts) && d.efforts.length && !(seg.efforts && seg.efforts.length)) seg.efforts = d.efforts;
+      if (d.manual && Number.isFinite(d.manual.komS) && !seg.manual) seg.manual = d.manual;
+      if (d.fav && !seg.fav) seg.fav = true;
+    }
+    function syncSegUserData() {
+      for (const seg of state.stravaSegments) {
+        const entry = {};
+        if (seg.efforts && seg.efforts.length) entry.efforts = seg.efforts;
+        if (seg.manual) entry.manual = seg.manual;
+        if (seg.fav) entry.fav = true;
+        const sig = segSignature(seg);
+        if (Object.keys(entry).length) segUserData[sig] = entry; else delete segUserData[sig];
+      }
+      return safeSetItem('velotrack_segdata_v1', JSON.stringify(segUserData), 'vos chronos de segments');
+    }
+
+    // Retourne true si tout a bien été enregistré. Les tracés des segments sont allégés (tolérance 1 m) pour économiser la place.
     function persistStravaSegments() {
-      safeSetItem('velotrack_segments_v1', JSON.stringify(state.stravaSegments), 'les segments');
+      const okUser = syncSegUserData();
+      const light = state.stravaSegments.map(sg => Object.assign({}, sg, { coords: simplifyPathMeters(sg.coords, 1) }));
+      const okSeg = safeSetItem('velotrack_segments_v1', JSON.stringify(light), 'les segments');
+      return okUser && okSeg;
     }
 
     // =========================================================================
@@ -4315,8 +4385,33 @@
       showToast('Traces déjà roulées effacées');
     }
 
-    function persistRiddenActivities() {
-      safeSetItem('velotrack_ridden_v1', JSON.stringify(state.riddenActivities), 'les traces');
+    async function persistRiddenActivities() {
+      try {
+        await idbSet('ridden', state.riddenActivities);
+        try { localStorage.removeItem('velotrack_ridden_v1'); } catch (e) { /* ignoré */ }   // libère la place du stockage local
+        return true;
+      } catch (e) {
+        return safeSetItem('velotrack_ridden_v1', JSON.stringify(state.riddenActivities), 'les traces');
+      }
+    }
+
+    async function loadRiddenActivities() {
+      let loaded = null, legacy = false;
+      try { loaded = await idbGet('ridden'); } catch (e) { loaded = null; }
+      if (!Array.isArray(loaded)) {
+        try {
+          const v = JSON.parse(localStorage.getItem('velotrack_ridden_v1') || '[]');
+          if (Array.isArray(v) && v.length) { loaded = v; legacy = true; }
+        } catch (e) { /* données illisibles */ }
+      }
+      if (!Array.isArray(loaded) || !loaded.length) return;
+      const acts = loaded.map(sanitizeCoords).filter(a => a.length >= 2);
+      state.riddenActivities = acts.concat(state.riddenActivities);   // + traces importées pendant le chargement
+      rebuildRiddenGridIndex();
+      renderRiddenActivitiesLayer();
+      if (legacy) persistRiddenActivities();                           // migration vers IndexedDB
+      const r = state.routes[state.activeRouteIndex];
+      if (r) displayRouteOnMap(r, { fit: false });
     }
 
     function renderStatshuntersTilesLayer() {
@@ -4366,6 +4461,7 @@
       state.savedRoutes = readJson('velotrack_saved_routes_v1').filter(r => r && Array.isArray(r.coords) && r.coords.length >= 2);
       updateSavedRoutesBadge();
 
+      loadSegUserData();
       state.stravaSegments = readJson('velotrack_segments_v1').map(seg => {
         const coords = sanitizeCoords(seg && seg.coords);
         if (coords.length < 2) return null;
@@ -4385,11 +4481,14 @@
           fav: !!seg.fav
         };
       }).filter(Boolean);
+      state.stravaSegments.forEach(applySegUserData);   // chronos saisis : restaurés depuis leur clé dédiée si besoin
+      if (state.stravaSegments.some(sg => (sg.efforts && sg.efforts.length) || sg.manual || sg.fav)) syncSegUserData();   // copie de sécurité des chronos déjà saisis
       renderStravaSegmentsLayer();
 
-      state.riddenActivities = readJson('velotrack_ridden_v1').map(sanitizeCoords).filter(a => a.length >= 2);
+      state.riddenActivities = [];
       rebuildRiddenGridIndex();
       renderRiddenActivitiesLayer();
+      loadRiddenActivities();   // asynchrone (IndexedDB) : les traces apparaissent dès qu'elles sont lues
 
       state.statshuntersTiles = readJson('velotrack_tiles_v1').filter(t => t && Number.isFinite(t.x) && Number.isFinite(t.y));
       state.statshuntersTileKeys.clear();
