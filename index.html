@@ -1680,7 +1680,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-17-r';
+    const APP_VERSION = '2026-12-17-s';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -3845,15 +3845,35 @@
 
     const findSegmentById = (id) => state.stravaSegments.find(s => s.id === id);
 
-    // « 1:05 », « 1:02:05 », « 65 », « 1m05 », « 1'05 » → secondes (null si illisible)
+    // « 4:34 », « 434 », « 1:02:05 », « 10205 », « 65 », « 1m05 », « 1'05 » → secondes (null si illisible)
+    // Chiffres seuls : 1-2 chiffres = secondes ; 3-4 chiffres = m:ss (434 → 4:34) ; 5-6 chiffres = h:mm:ss (10534 → 1:05:34)
     function parseSegTime(text) {
       const t = String(text || '').trim().toLowerCase().replace(/\s+/g, '').replace(/(min|m|'|’)/g, ':').replace(/(sec|s|"|”)/g, '').replace(/:+$/, '');
       if (!t) return null;
-      const parts = t.split(':');
-      if (parts.length > 3 || parts.some(p => !/^\d+$/.test(p))) return null;
+      let parts;
+      if (/^\d+$/.test(t)) {
+        if (t.length <= 2) parts = [t];
+        else if (t.length <= 4) parts = [t.slice(0, -2), t.slice(-2)];
+        else if (t.length <= 6) parts = [t.slice(0, -4), t.slice(-4, -2), t.slice(-2)];
+        else return null;
+      } else {
+        parts = t.split(':');
+        if (parts.length > 3 || parts.some(x => !/^\d+$/.test(x))) return null;
+      }
       const nums = parts.map(Number);
+      if (nums.length >= 2 && nums[nums.length - 1] > 59) return null;       // secondes ≤ 59
+      if (nums.length === 3 && nums[1] > 59) return null;                    // minutes ≤ 59 si heures
       const sec = nums.length === 1 ? nums[0] : nums.length === 2 ? nums[0] * 60 + nums[1] : nums[0] * 3600 + nums[1] * 60 + nums[2];
       return sec > 0 && sec < 86400 ? sec : null;
+    }
+
+    // Met en forme pendant la frappe : le clavier numérique n'a pas de « : », donc on l'insère tout seul (434 → 4:34)
+    function formatTimeInput(inputEl) {
+      const d = String(inputEl.value || '').replace(/\D/g, '').slice(0, 6);
+      let out = d;
+      if (d.length >= 5) out = `${d.slice(0, -4)}:${d.slice(-4, -2)}:${d.slice(-2)}`;
+      else if (d.length >= 3) out = `${d.slice(0, -2)}:${d.slice(-2)}`;
+      if (inputEl.value !== out) inputEl.value = out;
     }
 
     // Catégorie « Strava » d'une côte : score = longueur (m) × pente moyenne (%)
@@ -4027,11 +4047,12 @@
         </div>
         <div id="segment-time-form" class="${segmentFormOpen ? '' : 'hidden'} rounded-2xl border border-slate-200 bg-white px-3 py-2 mt-2 space-y-2">
           <div class="grid grid-cols-2 gap-2">
-            <label class="text-[10px] font-extrabold text-slate-600">Mon temps (m:ss)<input id="seg-form-mine" type="text" inputmode="numeric" placeholder="1:57" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
+            <label class="text-[10px] font-extrabold text-slate-600">Mon temps (m:ss)<input id="seg-form-mine" type="text" inputmode="numeric" autocomplete="off" oninput="formatTimeInput(this)" placeholder="1:57" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
             <label class="text-[10px] font-extrabold text-slate-600">Date<input id="seg-form-date" type="date" value="${today}" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
-            <label class="text-[10px] font-extrabold text-slate-600">KOM/QOM (facultatif)<input id="seg-form-kom" type="text" inputmode="numeric" placeholder="1:05" value="${t.leader ? fmtSegTime(t.leader.timeS) : ''}" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
+            <label class="text-[10px] font-extrabold text-slate-600">KOM/QOM (facultatif)<input id="seg-form-kom" type="text" inputmode="numeric" autocomplete="off" oninput="formatTimeInput(this)" placeholder="1:05" value="${t.leader ? fmtSegTime(t.leader.timeS) : ''}" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
             <label class="text-[10px] font-extrabold text-slate-600">Détenteur (facultatif)<input id="seg-form-komname" type="text" placeholder="L. Moreau" value="${escapeHtml((t.leader && t.leader.name !== 'Leader' && t.leader.name) || '')}" class="mt-0.5 w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold"></label>
           </div>
+          <div class="text-[10px] text-slate-500">Tapez simplement les chiffres : <b>434</b> devient <b>4:34</b> (le « : » s'ajoute tout seul).</div>
           <div class="flex items-center gap-2">
             <button type="button" onclick="saveSegmentTimes()" class="px-3 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-extrabold">Enregistrer</button>
             <button type="button" onclick="toggleSegmentForm()" class="px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-xs font-extrabold">Annuler</button>
