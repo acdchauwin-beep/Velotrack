@@ -634,7 +634,7 @@
           <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i>
           <span>Inverser</span>
         </button>
-        <button onclick="exportActiveRouteGpx()"
+        <button onclick="openGpxModal()"
           class="flex-1 py-2 px-2.5 rounded-xl bg-[#fc5200] hover:bg-orange-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition">
           <i data-lucide="download" class="w-3.5 h-3.5"></i> GPX
         </button>
@@ -1680,7 +1680,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-17-s';
+    const APP_VERSION = '2026-12-18-t';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -3057,26 +3057,164 @@
       showToast('Fichier GPX exporté');
     }
 
-    // Partage du GPX via la fenêtre de partage du téléphone (Garmin Connect, e-mail, Drive…).
-    // Si le téléphone ou le navigateur ne le permet pas, le fichier est simplement téléchargé.
-    async function shareActiveRouteGpx() {
-      const route = state.routes[state.activeRouteIndex];
-      if (!route) return;
-      const { gpx, filename } = buildRouteGpx(route);
+    // Partage d'un fichier GPX via la fenêtre de partage du téléphone (Garmin Connect, e-mail, Drive…).
+    // Retourne 'shared', 'cancelled' ou 'unsupported' (l'appelant télécharge alors le fichier).
+    async function shareGpxFile(gpx, filename, title) {
       if (navigator.share && navigator.canShare) {
         for (const type of ['application/gpx+xml', 'text/xml']) { // pas de text/plain : certaines applis y ajoutent « .txt »
           try {
             const file = new File([gpx], filename, { type });
             if (!navigator.canShare({ files: [file] })) continue;
-            await navigator.share({ files: [file], title: route.name });
-            return;
+            await navigator.share({ files: [file], title });
+            return 'shared';
           } catch (e) {
-            if (e && e.name === 'AbortError') return; // l'utilisateur a fermé la fenêtre de partage
+            if (e && e.name === 'AbortError') return 'cancelled'; // l'utilisateur a fermé la fenêtre de partage
           }
         }
       }
-      exportActiveRouteGpx();
-      showToast('Partage indisponible ici : GPX téléchargé à la place');
+      return 'unsupported';
+    }
+
+    function downloadTextFile(filename, text, mime) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+      a.download = filename;
+      a.click();
+    }
+
+    async function shareActiveRouteGpx() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const { gpx, filename } = buildRouteGpx(route);
+      const r = await shareGpxFile(gpx, filename, route.name);
+      if (r === 'unsupported') {
+        exportActiveRouteGpx();
+        showToast('Partage indisponible ici : GPX téléchargé à la place');
+      }
+    }
+
+    // =========================================================================
+    // GPX « POINT PAR POINT » pour une vidéo Street View / Home Trainer (parcours ≤ 30 km)
+    // Un point tous les 3, 5 ou 10 m, régulièrement espacés, avec les altitudes : la vidéo avance sans à-coups.
+    // =========================================================================
+    const VIDEO_GPX_MAX_KM = 30;
+    let gpxStepM = 5;
+
+    function resampleEvenly(coords, stepM) {
+      const out = [coords[0]];
+      let carry = 0;
+      for (let i = 1; i < coords.length; i++) {
+        const a = coords[i - 1], b = coords[i];
+        const d = haversineKm(a, b) * 1000;
+        if (!(d > 0)) continue;
+        let pos = stepM - carry;
+        while (pos <= d + 1e-9) {
+          const t = Math.min(1, pos / d);
+          out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+          pos += stepM;
+        }
+        carry = d - (pos - stepM);
+      }
+      const last = coords[coords.length - 1];
+      if (haversineKm(out[out.length - 1], last) * 1000 > stepM * 0.25) out.push(last); else out[out.length - 1] = last;   // arrivée exacte
+      return out;
+    }
+
+    // Altitude tous les ~40 m (100 points par requête), lissée puis interpolée entre les mesures
+    async function fetchDenseElevations(pts) {
+      const n = pts.length, spacing = Math.max(1, Math.round(40 / gpxStepM));
+      const idx = [];
+      for (let i = 0; i < n; i += spacing) idx.push(i);
+      if (idx[idx.length - 1] !== n - 1) idx.push(n - 1);
+      const vals = new Array(idx.length);
+      for (let st = 0; st < idx.length; st += 100) {
+        const chunk = idx.slice(st, st + 100);
+        const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${chunk.map(i => pts[i][0].toFixed(5)).join(',')}&longitude=${chunk.map(i => pts[i][1].toFixed(5)).join(',')}`);
+        if (!res.ok) throw new Error('altitude ' + res.status);
+        const data = await res.json();
+        if (!data.elevation || data.elevation.length !== chunk.length) throw new Error('altitude vide');
+        data.elevation.forEach((v, k) => { vals[st + k] = v; });
+      }
+      const sm = vals.map((_, k, arr) => {
+        let sum = 0, c = 0;
+        for (let j = Math.max(0, k - 2); j <= Math.min(arr.length - 1, k + 2); j++) { sum += arr[j]; c++; }
+        return sum / c;
+      });
+      const ele = new Array(n);
+      for (let k = 0; k < idx.length - 1; k++) {
+        const i0 = idx[k], i1 = idx[k + 1];
+        for (let i = i0; i <= i1; i++) ele[i] = sm[k] + (sm[k + 1] - sm[k]) * ((i - i0) / Math.max(1, i1 - i0));
+      }
+      return ele;
+    }
+
+    function buildDenseGpx(route, pts, ele) {
+      const name = escapeHtml(route.name || 'Itinéraire VeloTrack');
+      const trkpts = pts.map((c, i) => `      <trkpt lat="${c[0].toFixed(6)}" lon="${c[1].toFixed(6)}">${ele ? `<ele>${ele[i].toFixed(1)}</ele>` : ''}</trkpt>`).join('\n');
+      return `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<gpx version="1.1" creator="VeloTrack" xmlns="http://www.topografix.com/GPX/1/1" ` +
+        `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
+        `xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n` +
+        `  <metadata>\n    <name>${name}</name>\n    <time>${new Date().toISOString()}</time>\n  </metadata>\n` +
+        `  <trk>\n    <name>${name}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>\n`;
+    }
+
+    async function prepareVideoGpx(route) {
+      if (route.distKm > VIDEO_GPX_MAX_KM) throw new Error(`parcours de plus de ${VIDEO_GPX_MAX_KM} km`);
+      const pts = resampleEvenly(route.coords, gpxStepM);
+      let ele = null;
+      try { ele = await fetchDenseElevations(pts); } catch (e) { console.warn('[GPX vidéo] altitudes indisponibles', e); }
+      const filename = buildRouteGpx(route).filename.replace(/\.gpx$/, '') + '_video.gpx';
+      return { gpx: buildDenseGpx(route, pts, ele), filename, count: pts.length, withElevation: !!ele };
+    }
+
+    function openGpxModal() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      const sel = document.getElementById('gpx-step');
+      if (sel) sel.value = String(gpxStepM);
+      updateGpxModalInfo();
+      const modal = document.getElementById('gpx-modal');
+      if (modal) { modal.classList.remove('hidden'); modal.classList.add('flex'); }
+    }
+    function closeGpxModal() {
+      const modal = document.getElementById('gpx-modal');
+      if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+    }
+    function setGpxStep(v) { gpxStepM = [3, 5, 10].includes(Number(v)) ? Number(v) : 5; updateGpxModalInfo(); }
+    function updateGpxModalInfo() {
+      const route = state.routes[state.activeRouteIndex];
+      const info = document.getElementById('gpx-video-info');
+      const btns = document.getElementById('gpx-video-buttons');
+      if (!route || !info) return;
+      const km = route.distKm, ok = km <= VIDEO_GPX_MAX_KM;
+      const kmTxt = km.toFixed(1).replace('.', ',');
+      info.textContent = ok
+        ? `Ce parcours : ${kmTxt} km → environ ${Math.ceil(km * 1000 / gpxStepM).toLocaleString('fr-FR')} points (un tous les ${gpxStepM} m).`
+        : `Réservé aux parcours de ${VIDEO_GPX_MAX_KM} km au plus (celui-ci fait ${kmTxt} km). Utilisez le GPX standard.`;
+      info.className = ok ? 'text-[11px] font-bold text-sky-900' : 'text-[11px] font-bold text-red-600';
+      if (btns) btns.classList.toggle('hidden', !ok);
+    }
+
+    async function exportVideoGpx(share) {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route) return;
+      showToast('Préparation du GPX point par point (altitudes)…', 8000);
+      try {
+        const { gpx, filename, count, withElevation } = await prepareVideoGpx(route);
+        closeGpxModal();
+        const note = `${count.toLocaleString('fr-FR')} points${withElevation ? ' avec altitudes' : ' (altitudes indisponibles)'}`;
+        if (share) {
+          const r = await shareGpxFile(gpx, filename, route.name);
+          if (r === 'unsupported') { downloadTextFile(filename, gpx, 'application/gpx+xml'); showToast(`Partage indisponible : GPX téléchargé — ${note}`, 5000); }
+          else if (r === 'shared') showToast(`GPX envoyé — ${note}`, 4000);
+        } else {
+          downloadTextFile(filename, gpx, 'application/gpx+xml');
+          showToast(`GPX point par point exporté — ${note}`, 5000);
+        }
+      } catch (e) {
+        showToast(`Export impossible : ${e.message || 'erreur'}`, 5000);
+      }
     }
 
     // =========================================================================
@@ -4556,6 +4694,42 @@
   <!-- FICHE DÉTAILLÉE D'UN SEGMENT -->
   <div id="segment-card" class="hidden fixed z-[66] bottom-3 left-3 right-3 md:left-auto md:right-4 md:w-[26rem] max-h-[80dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-slate-200 p-4">
     <div id="segment-card-body"></div>
+  </div>
+
+  <!-- EXPORT GPX : standard ou point par point (vidéo Street View / Home Trainer) -->
+  <div id="gpx-modal" class="hidden fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-sm items-end md:items-center justify-center p-3 pb-16 md:p-4">
+    <div class="bg-white w-full md:max-w-md rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3 max-h-[85dvh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-extrabold text-slate-900">Exporter le parcours en GPX</h2>
+        <button type="button" onclick="closeGpxModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-black leading-none">✕</button>
+      </div>
+
+      <div class="rounded-2xl border border-slate-200 p-3 space-y-2">
+        <div class="text-sm font-extrabold text-slate-900">GPX standard</div>
+        <div class="text-[11px] text-slate-500">Fichier léger (points simplifiés) : Garmin Connect, Strava, autres applications de navigation.</div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="exportActiveRouteGpx(); closeGpxModal();" class="flex-1 py-2.5 rounded-xl bg-[#fc5200] text-white text-xs font-extrabold">Télécharger</button>
+          <button type="button" onclick="shareActiveRouteGpx(); closeGpxModal();" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-extrabold">Partager</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+        <div class="text-sm font-extrabold text-sky-950">🎬 GPX point par point — vidéo Street View / Home Trainer</div>
+        <div class="text-[11px] text-sky-900/90">Points régulièrement espacés, avec les altitudes : la vidéo avance sans à-coups. Pour les parcours jusqu'à 30 km.</div>
+        <label class="flex items-center gap-2 text-[11px] font-bold text-sky-900">Un point tous les
+          <select id="gpx-step" onchange="setGpxStep(this.value)" class="px-2 py-1 rounded-lg border border-sky-200 bg-white text-xs font-extrabold">
+            <option value="3">3 m (très fluide)</option>
+            <option value="5" selected>5 m (recommandé)</option>
+            <option value="10">10 m (plus léger)</option>
+          </select>
+        </label>
+        <div id="gpx-video-info" class="text-[11px] font-bold text-sky-900"></div>
+        <div id="gpx-video-buttons" class="flex items-center gap-2">
+          <button type="button" onclick="exportVideoGpx(false)" class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-extrabold">Télécharger</button>
+          <button type="button" onclick="exportVideoGpx(true)" class="flex-1 py-2.5 rounded-xl bg-white border border-sky-300 text-sky-800 text-xs font-extrabold">Partager</button>
+        </div>
+      </div>
+    </div>
   </div>
 </body>
 </html>
