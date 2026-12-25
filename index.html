@@ -516,8 +516,12 @@
             <i data-lucide="route" class="w-3.5 h-3.5 text-stone-600 shrink-0"></i>
             <span id="route-surface-summary" class="truncate">Analyse du revêtement…</span>
           </span>
-          <button id="route-surface-fix" type="button" onclick="rerouteAvoidingUnpaved()"
-            class="hidden shrink-0 text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-white shadow-sm">Éviter</button>
+          <span class="flex items-center gap-1 shrink-0">
+            <button id="route-surface-sv" type="button" onclick="reviewUnpavedInStreetView()"
+              class="hidden text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-white border border-amber-300 text-amber-800 shadow-sm">Voir</button>
+            <button id="route-surface-fix" type="button" onclick="rerouteAvoidingUnpaved()"
+              class="hidden text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-white shadow-sm">Éviter</button>
+          </span>
         </div>
         <div id="route-roundabout-line" class="hidden mt-1.5 text-[11px] font-extrabold text-red-700"></div>
       </div>
@@ -1680,7 +1684,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-18-t';
+    const APP_VERSION = '2026-12-19-u';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -2086,6 +2090,8 @@
     // REVÊTEMENT : détection des chemins non revêtus + recalcul pour les éviter
     // =========================================================================
     const UNPAVED_SURFACES = ['compacted', 'dirt', 'gravel', 'path'];
+    const SUSPECT_USES = ['track', 'mountain_bike', 'bridleway'];
+    let autoFixRunning = false;   // une seule correction automatique à la fois
 
     async function detectRouteSurfaces(route) {
       if (!route || !route.coords || route.coords.length < 2 || route.surfaceStatus) return;
@@ -2100,7 +2106,7 @@
             costing: 'bicycle',
             shape_match: 'map_snap',
             trace_options: { search_radius: 30, gps_accuracy: 10 },
-            filters: { attributes: ['edge.surface', 'edge.begin_shape_index', 'edge.end_shape_index', 'shape'], action: 'include' }
+            filters: { attributes: ['edge.surface', 'edge.use', 'edge.begin_shape_index', 'edge.end_shape_index', 'shape'], action: 'include' }
           })
         });
         if (!res.ok) throw new Error('trace_attributes ' + res.status);
@@ -2110,7 +2116,9 @@
         const sections = [];
         let cur = null;
         for (const e of data.edges) {
-          const bad = UNPAVED_SURFACES.includes(e.surface);
+          // non revêtu : revêtement connu comme tel, OU piste / chemin agricole (même sans étiquette de revêtement dans OpenStreetMap),
+          // OU sentier dont le revêtement n'est pas renseigné
+          const bad = UNPAVED_SURFACES.includes(e.surface) || SUSPECT_USES.includes(e.use) || (['path', 'footway'].includes(e.use) && !e.surface);
           const pts = shape.slice(e.begin_shape_index, e.end_shape_index + 1);
           if (bad && pts.length >= 2) {
             if (cur) cur.push(...pts.slice(1)); else cur = pts.slice();
@@ -2125,7 +2133,49 @@
         route.surfaceStatus = 'error';
         console.warn('[Revêtement] analyse impossible', e);
       }
-      if (state.routes[state.activeRouteIndex] === route) displayRouteOnMap(route, { fit: false });
+      if (state.routes[state.activeRouteIndex] !== route) return;
+      displayRouteOnMap(route, { fit: false });
+      if (await maybeAutoFix(route)) return;
+      announceAutoFixIfClean(route);
+    }
+
+    // Corrige automatiquement un itinéraire GÉNÉRÉ (boucle / dessin) quand les deux analyses sont terminées :
+    // chemins non revêtus ou pistes, ronds-points à contresens. 3 recalculs au plus, un seul à la fois.
+    async function maybeAutoFix(route) {
+      if (state.routes[state.activeRouteIndex] !== route) return false;
+      if (!route.autoFix || (route.autoFixCount || 0) >= 3 || autoFixRunning) return false;
+      const done = (st) => st === 'done' || st === 'error';
+      if (!done(route.surfaceStatus) || !done(route.roundaboutStatus)) return false;      // on attend les deux analyses
+      const wrong = (route.wrongWaySections || []).length;
+      const unpaved = route.surfaceStatus === 'done' && route.unpavedKm >= 0.1 ? route.unpavedSections.length : 0;
+      if (!wrong && !unpaved) return false;
+      const parts = [];
+      if (unpaved) parts.push(`${route.unpavedKm.toFixed(1)} km non revêtus`);
+      if (wrong) parts.push(`${wrong} rond-point${wrong > 1 ? 's' : ''} à contresens`);
+      showToast(`${parts.join(' et ')} : recalcul automatique…`, 4000);
+      await rerouteAvoidingUnpaved(true);
+      return true;
+    }
+
+    function announceAutoFixIfClean(route) {
+      const done = (st) => st === 'done' || st === 'error';
+      if (!(route.autoFixCount > 0) || route.autoFixAnnounced || !done(route.surfaceStatus) || !done(route.roundaboutStatus)) return;
+      if ((route.wrongWaySections || []).length === 0 && !(route.surfaceStatus === 'done' && route.unpavedKm >= 0.1)) {
+        route.autoFixAnnounced = true;
+        showToast('✅ Chemins non revêtus et ronds-points à contresens évités', 4500);
+      }
+    }
+
+    // Ouvre Street View au milieu du premier tronçon non revêtu pour le vérifier à l'œil
+    function reviewUnpavedInStreetView() {
+      const route = state.routes[state.activeRouteIndex];
+      const sec = route && route.unpavedSections && route.unpavedSections[0];
+      if (!sec) return;
+      if (svPathSource !== route.coords) { svPath = buildStreetViewPath(route.coords); svPathSource = route.coords; }
+      const mid = sec[Math.floor(sec.length / 2)];
+      let best = 0, bestD = Infinity;
+      svPath.forEach((q, i) => { const d = haversineKm([q.lat, q.lon], mid); if (d < bestD) { bestD = d; best = i; } });
+      showStreetViewAt(best, { frame: true, recenter: true, immediate: true });
     }
 
     function updateRouteSurfaceBox(route) {
@@ -2138,7 +2188,7 @@
       if (route.surfaceStatus === 'done') {
         if (route.unpavedKm >= 0.1) {
           const n = route.unpavedSections.length;
-          text = `⚠️ ${route.unpavedKm.toFixed(1)} km non revêtus (${n} tronçon${n > 1 ? 's' : ''}, en marron)`;
+          text = `⚠️ ${route.unpavedKm.toFixed(1)} km non revêtus ou pistes (${n} tronçon${n > 1 ? 's' : ''}, en marron)`;
           warn = true;
         } else {
           text = '✅ Aucun chemin non revêtu détecté';
@@ -2158,6 +2208,8 @@
         }
       }
       if (fix) fix.classList.toggle('hidden', !(warn || wrong > 0));
+      const svBtn = document.getElementById('route-surface-sv');
+      if (svBtn) svBtn.classList.toggle('hidden', !warn);
       box.className = (warn || wrong > 0)
         ? 'p-2.5 rounded-2xl bg-amber-50 border border-amber-300'
         : 'p-2.5 rounded-2xl bg-stone-50 border border-stone-200';
@@ -2242,24 +2294,17 @@
         console.warn('[Ronds-points] analyse impossible', e);
       }
       if (state.routes[state.activeRouteIndex] !== route) return;
-      const wrong = (route.wrongWaySections || []).length;
-      if (wrong > 0 && route.autoFix && (route.autoFixCount || 0) < 3) {
-        showToast(`${wrong} rond-point${wrong > 1 ? 's' : ''} à contresens détecté${wrong > 1 ? 's' : ''} : recalcul automatique…`, 4000);
-        await rerouteAvoidingUnpaved(true); // remplace l'itinéraire et relance l'analyse sur le nouveau tracé
-        return;
-      }
-      if (wrong === 0 && (route.autoFixCount || 0) > 0 && !route.autoFixAnnounced) {
-        route.autoFixAnnounced = true;
-        showToast('✅ Ronds-points à contresens évités', 4000);
-      }
       displayRouteOnMap(route, { fit: false });
+      if (await maybeAutoFix(route)) return;
+      announceAutoFixIfClean(route);
     }
 
     // Recalcule l'itinéraire en excluant les tronçons non revêtus (points de passage tous les ~1,2 km)
     async function rerouteAvoidingUnpaved(auto = false) {
       const route = state.routes[state.activeRouteIndex];
       const toAvoid = [...(route?.unpavedSections || []), ...(route?.wrongWaySections || [])];
-      if (!route || toAvoid.length === 0) return;
+      if (!route || toAvoid.length === 0 || autoFixRunning) return;
+      autoFixRunning = true;
       const btn = document.getElementById('route-surface-fix');
       if (btn) { btn.disabled = true; btn.textContent = 'Calcul…'; }
       try {
@@ -2304,6 +2349,7 @@
         console.warn('[Revêtement] recalcul impossible', e);
         showToast(`Recalcul impossible : ${e.message || 'erreur'}`, 5000);
       } finally {
+        autoFixRunning = false;
         if (btn) { btn.disabled = false; btn.textContent = 'Éviter'; }
       }
     }
