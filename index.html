@@ -1304,6 +1304,8 @@
       if (!box) return;
       box.textContent = 'Lecture OpenStreetMap…';
       box.className = 'text-[11px] font-semibold text-slate-500 mt-2';
+      const editLink = document.getElementById('sv-osm-edit');
+      if (editLink) { editLink.href = `https://www.openstreetmap.org/edit#map=19/${pt.lat.toFixed(5)}/${pt.lon.toFixed(5)}`; editLink.classList.remove('hidden'); }
       svOsmTimer = setTimeout(async () => {
         try {
           const info = await fetchOsmWayInfo(pt.lat, pt.lon);
@@ -1813,7 +1815,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-20-v';
+    const APP_VERSION = '2026-12-26-w';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -4866,6 +4868,7 @@
       <button type="button" onclick="stepStreetView(1)" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-black">▶</button>
     </div>
     <div id="sv-osm" class="text-[11px] font-semibold text-slate-500 mt-2"></div>
+    <a id="sv-osm-edit" href="#" target="_blank" rel="noopener" class="hidden text-[10px] font-bold text-sky-700 underline">Donnée erronée ? Corriger dans OpenStreetMap</a>
     <div class="flex items-center gap-2 mt-2">
       <button type="button" onclick="markAvoidAtSvPoint()" class="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold">🚫 C'est un chemin : l'éviter</button>
       <a id="sv-open" href="#" target="_blank" rel="noopener"
