@@ -169,6 +169,11 @@
       <i data-lucide="flag" class="w-4 h-4 text-[#fc5200] shrink-0"></i>
       <span>Importer des segments (FIT, GPX, KML, ZIP)</span>
     </button>
+    <button type="button" onclick="clearAvoidZones()"
+      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
+      <i data-lucide="ban" class="w-4 h-4 text-amber-600 shrink-0"></i>
+      <span id="avoid-zones-label">Chemins marqués à éviter : 0 (effacer)</span>
+    </button>
     <button id="btn-streetview" type="button" onclick="toggleStreetViewMode(); closeMoreMenu();"
       class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 text-left w-full">
       <i data-lucide="camera" class="w-4 h-4 text-sky-600 shrink-0"></i>
@@ -726,6 +731,7 @@
       riddenGridIndex: new Set(),
       riddenVisibilityMode: 'hidden',
       stravaSegments: [],
+      avoidZones: [],
       showStravaSegments: false,
       statshuntersTiles: [],
       statshuntersTileKeys: new Set(),
@@ -1134,6 +1140,7 @@
       document.getElementById('sv-open').href =
         `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat}%2C${lon}&heading=${h}&pitch=0&fov=90`;
 
+      if (opts.frame) loadSvOsmInfo(p);
       if (opts.frame) {
         const frame = document.getElementById('sv-frame');
         const src = `https://maps.google.com/maps?q=&layer=c&cbll=${lat},${lon}&cbp=12,${h},0,0,0&output=svembed`;
@@ -1209,6 +1216,127 @@
           ? 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700'
           : 'text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600';
       }
+    }
+
+    // =========================================================================
+    // CHEMINS À ÉVITER (liste personnelle) : vous marquez un chemin une fois, tous les futurs calculs l'évitent
+    // =========================================================================
+    function persistAvoidZones() {
+      const ok = safeSetItem('velotrack_avoid_v1', JSON.stringify(state.avoidZones), 'les chemins à éviter');
+      updateAvoidLabel();
+      return ok;
+    }
+
+    function updateAvoidLabel() {
+      const el = document.getElementById('avoid-zones-label');
+      if (el) el.textContent = `Chemins marqués à éviter : ${state.avoidZones.length} (effacer)`;
+    }
+
+    function clearAvoidZones() {
+      state.avoidZones = [];
+      persistAvoidZones();
+      showToast('Liste des chemins à éviter effacée');
+    }
+
+    // Points de la liste à envoyer au serveur de routage : ceux situés dans la zone de la requête (les 30 plus récents)
+    function avoidPointsNear(points) {
+      const zones = state.avoidZones;
+      if (!zones.length || !points || !points.length) return [];
+      let south = 90, north = -90, west = 180, east = -180;
+      for (const q of points) { south = Math.min(south, q[0]); north = Math.max(north, q[0]); west = Math.min(west, q[1]); east = Math.max(east, q[1]); }
+      const padLat = 0.07, padLon = 0.11;     // ≈ 8 km autour de la zone
+      return zones
+        .filter(z => z.lat >= south - padLat && z.lat <= north + padLat && z.lon >= west - padLon && z.lon <= east + padLon)
+        .slice(-30).map(z => ({ lat: z.lat, lon: z.lon }));
+    }
+
+    function mergeExclusions(base, points) {
+      const ex = [...(base || [])];
+      for (const z of avoidPointsNear(points)) {
+        if (ex.length >= 45) break;
+        if (!ex.some(q => Math.abs(q.lat - z.lat) < 0.00005 && Math.abs(q.lon - z.lon) < 0.00008)) ex.push(z);   // pas de doublon à ~5 m
+      }
+      return ex;
+    }
+
+    // --- Ce que dit OpenStreetMap de la voie au point affiché dans Street View ---
+    const OSM_HIGHWAY_FR = { track: 'piste / chemin agricole', path: 'sentier', footway: 'chemin piéton', cycleway: 'piste cyclable', bridleway: 'chemin équestre',
+      unclassified: 'route secondaire', residential: 'rue', service: 'voie de service', tertiary: 'route tertiaire', secondary: 'route départementale',
+      primary: 'route principale', living_street: 'zone de rencontre', pedestrian: 'voie piétonne' };
+    const OSM_UNPAVED = ['unpaved', 'gravel', 'fine_gravel', 'dirt', 'ground', 'earth', 'grass', 'sand', 'mud', 'compacted', 'pebblestone', 'clay', 'woodchips', 'gravel;grass'];
+
+    async function fetchOsmWayInfo(lat, lon) {
+      const q = `[out:json][timeout:15];way(around:15,${lat.toFixed(6)},${lon.toFixed(6)})["highway"];out geom;`;
+      const res = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q)
+      });
+      if (!res.ok) throw new Error('Overpass ' + res.status);
+      const els = ((await res.json()).elements || []).filter(e => e.geometry && e.tags);
+      if (!els.length) return null;
+      const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110574;
+      const distTo = (g) => {
+        let best = Infinity;
+        for (let i = 0; i < g.length - 1; i++) {
+          const ax = (g[i].lon - lon) * kx, ay = (g[i].lat - lat) * ky, bx = (g[i + 1].lon - lon) * kx, by = (g[i + 1].lat - lat) * ky;
+          const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+          const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2));
+          best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+        }
+        return best;
+      };
+      // la voie la plus proche, en écartant trottoirs et passages piétons quand une vraie route existe
+      const ranked = els.map(e => ({ e, d: distTo(e.geometry) + (['footway', 'steps', 'pedestrian'].includes(e.tags.highway) ? 8 : 0) })).sort((a, b) => a.d - b.d);
+      const t = ranked[0].e.tags;
+      const unpaved = OSM_UNPAVED.includes(t.surface) || (['track', 'path', 'bridleway'].includes(t.highway) && !(t.surface && !OSM_UNPAVED.includes(t.surface)));
+      return { name: t.name || '', highway: t.highway, surface: t.surface || '', tracktype: t.tracktype || '', unpaved };
+    }
+
+    function describeOsmWay(info) {
+      if (!info) return 'OpenStreetMap : aucune voie trouvée ici';
+      const kind = OSM_HIGHWAY_FR[info.highway] || info.highway;
+      return `${info.name || 'Sans nom'} · ${kind} · ${info.surface ? 'revêtement : ' + info.surface : 'revêtement non renseigné'}${info.tracktype ? ' · ' + info.tracktype : ''}`;
+    }
+
+    let svOsmTimer = null, svOsmInfo = null;
+    function loadSvOsmInfo(pt) {
+      clearTimeout(svOsmTimer);
+      const box = document.getElementById('sv-osm');
+      if (!box) return;
+      box.textContent = 'Lecture OpenStreetMap…';
+      box.className = 'text-[11px] font-semibold text-slate-500 mt-2';
+      svOsmTimer = setTimeout(async () => {
+        try {
+          const info = await fetchOsmWayInfo(pt.lat, pt.lon);
+          if (svPath[svIndex] !== pt) return;               // l'utilisateur a déjà avancé
+          svOsmInfo = info;
+          box.textContent = describeOsmWay(info) + (info && info.unpaved ? ' — ⚠️ non revêtu selon OpenStreetMap' : '');
+          box.className = info && info.unpaved ? 'text-[11px] font-extrabold text-red-600 mt-2' : 'text-[11px] font-semibold text-slate-600 mt-2';
+        } catch (e) {
+          box.textContent = 'OpenStreetMap indisponible pour le moment';
+        }
+      }, 450);
+    }
+
+    // Marque le chemin affiché dans Street View comme « à éviter » et recalcule l'itinéraire
+    async function markAvoidAtSvPoint() {
+      const route = state.routes[state.activeRouteIndex];
+      if (!route || !svPath.length) return;
+      const from = Math.max(0, svIndex - 2), to = Math.min(svPath.length - 1, svIndex + 2);
+      const section = svPath.slice(from, to + 1).map(q => [q.lat, q.lon]);
+      let added = 0;
+      for (const c of section) {
+        if (!state.avoidZones.some(z => haversineKm([z.lat, z.lon], c) * 1000 < 15)) { state.avoidZones.push({ lat: Math.round(c[0] * 1e5) / 1e5, lon: Math.round(c[1] * 1e5) / 1e5 }); added++; }
+      }
+      state.avoidZones = state.avoidZones.slice(-200);
+      persistAvoidZones();
+      // le tronçon est ajouté à ceux à éviter pour cet itinéraire (affiché en marron), puis on recalcule
+      route.unpavedSections = [...(route.unpavedSections || []), section];
+      route.unpavedKm = (route.unpavedKm || 0) + computePathDistanceKm(section);
+      route.surfaceStatus = 'done';
+      closeStreetViewPanel();
+      displayRouteOnMap(route, { fit: false });
+      showToast('Chemin marqué : il sera évité dans tous vos prochains calculs. Recalcul…', 4000);
+      await rerouteAvoidingUnpaved(false);
     }
 
     // =========================================================================
@@ -1542,7 +1670,8 @@
 
     async function fetchValhallaRoute(waypoints, mode = 'quiet') {
       const locations = waypoints.map(w => ({ lat: w[0], lon: w[1], type: 'break' }));
-      const makeBody = (avoidBad) => ({
+      const excl = mergeExclusions([], waypoints);
+      const makeBody = (avoidBad) => Object.assign(excl.length ? { exclude_locations: excl } : {}, {
         locations,
         costing: 'bicycle',
         costing_options: {
@@ -1684,7 +1813,7 @@
     // =========================================================================
     // BOUCLE DESSIN : le tracé dessine une forme sur la carte
     // =========================================================================
-    const APP_VERSION = '2026-12-19-u';
+    const APP_VERSION = '2026-12-20-v';
     const ART_SHAPES = {
       heart: { label: 'Cœur', emoji: '❤️', words: ['coeur', 'heart', 'amour'], curve: true,
         build: () => { const p = []; for (let i = 0; i < 180; i++) { const t = (i / 180) * 2 * Math.PI; p.push([16 * Math.pow(Math.sin(t), 3), 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]); } return p; } },
@@ -1797,7 +1926,8 @@
         costing_options: { bicycle: { bicycle_type: 'Road', use_roads: mode === 'quiet' ? 0.45 : 0.65, use_hills: 0.2, avoid_bad_surfaces: avoidBad } },
         directions_options: { units: 'kilometers', language: 'fr-FR' }
       };
-      if (ctx.exclude && ctx.exclude.length) body.exclude_locations = ctx.exclude; // routes à éviter (tronçons non revêtus)
+      const excl = mergeExclusions(ctx.exclude, points);   // tronçons à éviter de ce calcul + chemins marqués par l'utilisateur
+      if (excl.length) body.exclude_locations = excl;
       for (let attempt = 0; ; attempt++) {
         let res;
         try {
@@ -4667,6 +4797,8 @@
       updateSavedRoutesBadge();
 
       loadSegUserData();
+      state.avoidZones = readJson('velotrack_avoid_v1').filter(z => z && Number.isFinite(z.lat) && Number.isFinite(z.lon)).slice(-200);
+      updateAvoidLabel();
       state.stravaSegments = readJson('velotrack_segments_v1').map(seg => {
         const coords = sanitizeCoords(seg && seg.coords);
         if (coords.length < 2) return null;
@@ -4733,8 +4865,12 @@
       <input id="sv-range" type="range" min="0" max="0" value="0" class="flex-1" oninput="previewStreetViewIndex(this.value)" onchange="commitStreetViewIndex(this.value)" />
       <button type="button" onclick="stepStreetView(1)" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-black">▶</button>
     </div>
-    <a id="sv-open" href="#" target="_blank" rel="noopener"
-      class="mt-2 flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-[#fc5200] text-white text-xs font-extrabold">Ouvrir dans Google Maps (Street View)</a>
+    <div id="sv-osm" class="text-[11px] font-semibold text-slate-500 mt-2"></div>
+    <div class="flex items-center gap-2 mt-2">
+      <button type="button" onclick="markAvoidAtSvPoint()" class="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold">🚫 C'est un chemin : l'éviter</button>
+      <a id="sv-open" href="#" target="_blank" rel="noopener"
+        class="flex-1 flex items-center justify-center py-2.5 rounded-xl bg-[#fc5200] text-white text-xs font-extrabold text-center">Google Maps</a>
+    </div>
   </div>
 
   <!-- FICHE DÉTAILLÉE D'UN SEGMENT -->
